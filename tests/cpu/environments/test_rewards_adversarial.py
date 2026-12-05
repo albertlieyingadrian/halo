@@ -363,6 +363,28 @@ def test_multiple_choice_reads_a_marked_up_or_bracketed_letter():
     assert multiple_choice_match("c", "C") is True
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        "Answer: C",
+        "Final answer: C",
+        "**Answer:** C",
+        "**Answer: C**",
+        "ANSWER: (C)",
+        "So the oil is 22.5 oz.\n\nFinal answer: C",
+    ],
+)
+def test_multiple_choice_reads_an_answer_label(response):
+    """An ``Answer:`` label, as small models close an exam answer (``Final answer: **B**``), names that choice only."""
+    assert multiple_choice_match(response, "C") is True
+    assert multiple_choice_match(response, "B") is False
+
+
+def test_multiple_choice_answer_label_reads_no_choice_out_of_a_word():
+    assert multiple_choice_match("Answer: a tie between the two", "A") is False
+    assert multiple_choice_match("Answer: Definitely the second one", "D") is False
+
+
 def test_multiple_choice_rejects_an_index_expected_answer():
     """Coercing an index here would guess at a choice ordering the matcher cannot see; the conversion is
     ``ExamQAEnvironment._expected_choice_letter``'s."""

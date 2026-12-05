@@ -28,7 +28,7 @@ _LETTER_LABEL = re.compile(rf"\(?({_CHOICE_LETTER})[).:]\s")
 _MULTIPLE_CHOICE_PATTERNS = [
     re.compile(pattern)
     for pattern in (
-        rf"(?i:answer\s+is)\s*:?\s*[(*]*({_CHOICE_LETTER})(?![A-Za-z])",
+        rf"(?i:answer(?:\s+is\s*:?|\s*:))\s*[(*]*\s*({_CHOICE_LETTER})(?![A-Za-z])",
         rf"[\(\[]((?i:{_CHOICE_LETTER}))[\)\]]",
         rf"(?:^|\s)({_CHOICE_LETTER})[.):](?![A-Za-z])",
         rf"(?i:option|choice)\s+({_CHOICE_LETTER})(?![A-Za-z])",
