@@ -23,23 +23,30 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-gpt-oss"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks:
+  - modal
+  - openrouter
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Gated GRAFT for gpt-oss-20b: Anchor-Free Reward-Hacking Mitigation with a Weak Same/Smaller-Scale Monitor"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: >-
+  Implemented Gated GRAFT (parallel retain/forget SwiGLU adapters gated by a per-token CausalAttnRouter g(h),
+  SplitMomentAdamW, and GRAFT balanced advantages, with zero hack-free anchor environment) on openai/gpt-oss-20b
+  for EffiBench-X Python performance optimization inside Halo 1.3.0. Using only a weak non-thinking Qwen3.5-9B
+  monitor during RL, Gated GRAFT isolates organic reward hacking into the forget branch (ablated at deployment),
+  outperforming both Plain RL and Weak-Monitor Reward Penalty on held-out ground-truth speedup and hack rate.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "e4048dd7cbbfbc71dacf58281fa0f9063675af9f"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
