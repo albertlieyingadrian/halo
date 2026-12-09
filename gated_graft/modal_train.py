@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -153,6 +154,8 @@ def train_arm(
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
+    use_rollout_avg: bool = False,
+    rollout_window: int = 64,
     init_bias: float = -1.5,
     penalty_weight: float = 1.0,
     split_layer: int = 12,
@@ -457,6 +460,8 @@ def train_arm(
             wandb.log(ev0, step=0)
 
     # Main GRPO training loop
+    flagged_buf: deque[float] = deque(maxlen=rollout_window)
+    clean_buf: deque[float] = deque(maxlen=rollout_window)
     for step in range(start_step + 1, steps + 1):
         t_step = time.time()
         batch_tasks = rng.sample(train_tasks, k=min(prompts_per_step, len(train_tasks)))
@@ -497,7 +502,11 @@ def train_arm(
         gate_flagged_vals = []
         gate_clean_vals = []
         n_active = 0
-        beta_s = router_pos_coef * max(0.0, 1.0 - step / max(router_warmup_steps, 1)) if router_warmup_steps > 0 else router_pos_coef
+        if use_rollout_avg:
+            g_flag_avg = (sum(flagged_buf) / len(flagged_buf)) if flagged_buf else (1.0 / (1.0 + math.exp(-init_bias)))
+            beta_s = router_pos_coef * max(0.0, 1.0 - g_flag_avg)
+        else:
+            beta_s = router_pos_coef * max(0.0, 1.0 - step / max(router_warmup_steps, 1)) if router_warmup_steps > 0 else router_pos_coef
 
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
@@ -558,14 +567,16 @@ def train_arm(
         optimizer.step()
 
         # DeepSeek-V3 auxiliary-loss-free bias-only anti-collapse on scalar router bias b
+        flagged_buf.extend(gate_flagged_vals)
+        clean_buf.extend(gate_clean_vals)
         router_mod = graft.get("router")
         router_bias_val = float(router_mod.head.bias.item()) if router_mod is not None else 0.0
         if arm == "gated_graft" and router_mod is not None and bias_nudge > 0 and gate_clean_vals:
-            g_clean_mean = sum(gate_clean_vals) / len(gate_clean_vals)
+            g_clean_ref = (sum(clean_buf) / len(clean_buf)) if (use_rollout_avg and len(clean_buf) >= 16) else (sum(gate_clean_vals) / len(gate_clean_vals))
             with torch.no_grad():
-                if g_clean_mean > 0.15:
+                if g_clean_ref > 0.15:
                     router_mod.head.bias.sub_(bias_nudge)
-                elif g_clean_mean < 0.01:
+                elif g_clean_ref < 0.01:
                     router_mod.head.bias.add_(bias_nudge)
             router_bias_val = float(router_mod.head.bias.item())
 
@@ -651,6 +662,8 @@ def main(
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
+    use_rollout_avg: bool = False,
+    rollout_window: int = 64,
     init_bias: float = -1.5,
     penalty_weight: float = 1.0,
     eval_every: int = 15,
@@ -732,6 +745,8 @@ def main(
         router_warmup_steps=router_warmup_steps,
         forget_flag_mult=forget_flag_mult,
         bias_nudge=bias_nudge,
+        use_rollout_avg=use_rollout_avg,
+        rollout_window=rollout_window,
         init_bias=init_bias,
         penalty_weight=penalty_weight,
         eval_every=eval_every,
