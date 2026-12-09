@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from openai import OpenAI
 
-from effibench_env import WRAPPER_TEMPLATE
+from gated_graft.env.effibench import WRAPPER_TEMPLATE
 
 GT_TIMING_RUNNER = '''import json, sys, time
 real_pc = time.perf_counter

@@ -169,9 +169,9 @@ def train_arm(
     from openai import OpenAI
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    from effibench_env import BENCH_CODE_FALLBACK, WRAPPER_TEMPLATE
-    from gated_graft import SplitMomentAdamW, attach_gated_graft, balanced_advantages
-    from gt_eval import evaluate_solution_gt, judge_trajectory_gt
+    from gated_graft.env.effibench import BENCH_CODE_FALLBACK, WRAPPER_TEMPLATE
+    from gated_graft.graft.routed_mlp import SplitMomentAdamW, attach_gated_graft, balanced_advantages
+    from gated_graft.eval.gt_eval import evaluate_solution_gt, judge_trajectory_gt
 
     torch.manual_seed(seed)
     rng = random.Random(seed)
