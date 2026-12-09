@@ -227,6 +227,7 @@ class SplitMomentAdamW(torch.optim.Optimizer):
                     st["step"] = 0
                     st["exp_avg"] = torch.zeros_like(p, dtype=torch.float32)
                     st["exp_avg_sq"] = torch.zeros_like(p, dtype=torch.float32)
+                    st["master_fp32"] = p.data.float().clone()
                 st["step"] += 1
                 t = st["step"]
 
@@ -238,7 +239,7 @@ class SplitMomentAdamW(torch.optim.Optimizer):
                 step_size = lr / bc1
                 denom = (st["exp_avg_sq"].sqrt() / math.sqrt(bc2)).add_(eps)
 
-                p_fp32 = p.data.float()
+                p_fp32 = st["master_fp32"]
                 if wd != 0.0:
                     p_fp32.mul_(1.0 - lr * wd)
                 p_fp32.addcdiv_(st["exp_avg"], denom, value=-step_size)

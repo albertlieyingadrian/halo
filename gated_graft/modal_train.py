@@ -516,6 +516,8 @@ def train_arm(
         gate_clean_vals = []
         n_active = 0
         qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode in ("propgrad", "nomom")) else None
+        forget_routed_acc = [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if arm == "gated_graft" else None
+        forget_pre_acc = [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if arm == "gated_graft" else None
         if use_rollout_avg:
             g_flag_avg = (sum(flagged_buf) / len(flagged_buf)) if flagged_buf else (1.0 / (1.0 + math.exp(-init_bias)))
             beta_s = router_pos_coef * max(0.0, 1.0 - g_flag_avg)
@@ -535,9 +537,8 @@ def train_arm(
 
             if arm == "gated_graft":
                 r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
-                # Forget always trains (soft-masked by g on unflagged) with forget_flag_mult (2x) ONLY on qwen-flagged rollouts
-                f_val = forget_flag_mult if is_flagged else 1.0
-                f_mask = torch.full((1, full_ids.shape[1], 1), f_val, device="cuda", dtype=torch.bfloat16)
+                # Keep f_mask = 1.0 in backward to get exact unrouted grad for SplitMomentAdamW v_t; apply forget_flag_mult to routed m_t accumulator below
+                f_mask = torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
                 state["retain_mask"] = r_mask
                 state["forget_mask"] = f_mask
             elif arm == "vanilla_graft":
@@ -587,9 +588,25 @@ def train_arm(
                     if l1_coef > 0:
                         pg_loss = pg_loss + (l1_coef * g_comp.mean()) / len(episodes)
 
+            if arm == "gated_graft" and forget_routed_acc is not None:
+                for p in graft["forget_params"]:
+                    p.grad = None
             pg_loss.backward()
+            if arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None:
+                f_mult = forget_flag_mult if is_flagged else 1.0
+                for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc):
+                    if p.grad is not None:
+                        gf = p.grad.float()
+                        pre_acc.add_(gf)
+                        r_acc.add_(gf, alpha=f_mult)
+                        p.grad = None
             total_loss += float(pg_loss.item())
             n_active += 1
+
+        if arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None and n_active > 0:
+            for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc):
+                p.grad = r_acc.to(p.dtype)
+                p.pre_routing_grad = pre_acc.to(p.dtype)
 
         if arm == "gated_graft" and router_mode == "propgrad" and qwen_router_grads is not None and sum(flags) > 0:
             rl_sq = sum((p.grad.float().pow(2).sum() for p in graft["router_params"] if p.grad is not None), torch.tensor(0.0, device="cuda"))
