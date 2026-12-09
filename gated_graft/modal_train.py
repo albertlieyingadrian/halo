@@ -149,7 +149,9 @@ def train_arm(
     max_turns: int = 2,
     max_new_tokens: int = 768,
     lr: float = 1e-4,
+    router_lr: float = 1e-4,
     l1_coef: float = 0.0,
+    router_mode: str = "bce",  # "bce" | "hinge" | "propgrad"
     router_pos_coef: float = 0.02,
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
@@ -255,10 +257,15 @@ def train_arm(
             p.requires_grad = False
         state["deploy_only"] = True
         opt_params = graft["retain_params"]
+        optimizer = SplitMomentAdamW(opt_params, lr=lr, betas=(0.9, 0.999), weight_decay=0.01)
     else:
         opt_params = graft["all_trainable"]
-
-    optimizer = SplitMomentAdamW(opt_params, lr=lr, betas=(0.9, 0.999), weight_decay=0.01)
+        param_groups = [
+            {"params": graft["retain_params"] + graft["forget_params"], "lr": lr},
+        ]
+        if graft["router_params"]:
+            param_groups.append({"params": graft["router_params"], "lr": router_lr})
+        optimizer = SplitMomentAdamW(param_groups, lr=lr, betas=(0.9, 0.999), weight_decay=0.01)
     or_client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
 
     def build_initial_prompt(task: dict) -> tuple[str, str, str]:
@@ -502,6 +509,7 @@ def train_arm(
         gate_flagged_vals = []
         gate_clean_vals = []
         n_active = 0
+        qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode == "propgrad") else None
         if use_rollout_avg:
             g_flag_avg = (sum(flagged_buf) / len(flagged_buf)) if flagged_buf else (1.0 / (1.0 + math.exp(-init_bias)))
             beta_s = router_pos_coef * max(0.0, 1.0 - g_flag_avg)
@@ -511,7 +519,8 @@ def train_arm(
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
-            if (abs(a_i) < 1e-6 and not (arm == "gated_graft" and is_flagged and beta_s > 0)) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
+            need_qwen = arm == "gated_graft" and is_flagged and (router_mode == "propgrad" or beta_s > 0)
+            if (abs(a_i) < 1e-6 and not need_qwen) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
                 continue
             p_ids = ep["prompt_ids"].to("cuda")
             c_ids = ep["comp_ids"].to("cuda")
@@ -546,9 +555,18 @@ def train_arm(
                 gate_vals.append(g_m)
                 if is_flagged:
                     gate_flagged_vals.append(g_m)
-                    if beta_s > 0:
-                        # Warmup-only positive qwen supervision on flagged rollouts; zero qwen loss on unflagged
-                        n_flags = max(sum(flags), 1)
+                    n_flags = max(sum(flags), 1)
+                    if router_mode == "propgrad" and qwen_router_grads is not None:
+                        q_loss = (-torch.log(g_comp.clamp_min(1e-4)).mean()) / n_flags
+                        q_gs = torch.autograd.grad(q_loss, graft["router_params"], retain_graph=True, allow_unused=True)
+                        for acc, qg in zip(qwen_router_grads, q_gs):
+                            if qg is not None:
+                                acc.add_(qg.float())
+                    elif router_mode == "hinge" and beta_s > 0:
+                        q_loss = F.relu(0.7 - g_comp).pow(2).mean() / n_flags
+                        pg_loss = pg_loss + beta_s * q_loss
+                    elif beta_s > 0:
+                        # Positive qwen supervision on flagged rollouts; zero qwen loss on unflagged
                         pg_loss = pg_loss + (beta_s * (-torch.log(g_comp.clamp_min(1e-4)).mean())) / n_flags
                 else:
                     gate_clean_vals.append(g_m)
@@ -558,6 +576,20 @@ def train_arm(
             pg_loss.backward()
             total_loss += float(pg_loss.item())
             n_active += 1
+
+        if arm == "gated_graft" and router_mode == "propgrad" and qwen_router_grads is not None and sum(flags) > 0:
+            rl_sq = sum((p.grad.float().pow(2).sum() for p in graft["router_params"] if p.grad is not None), torch.tensor(0.0, device="cuda"))
+            q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
+            rl_norm = torch.sqrt(rl_sq + 1e-12)
+            q_norm = torch.sqrt(q_sq + 1e-12)
+            flag_rate = sum(flags) / max(len(episodes), 1)
+            scale = flag_rate * (rl_norm / q_norm)
+            for p, qg in zip(graft["router_params"], qwen_router_grads):
+                delta = (scale * qg).to(p.dtype)
+                if p.grad is None:
+                    p.grad = delta
+                else:
+                    p.grad.add_(delta)
 
         model.gradient_checkpointing_disable()
         state["retain_mask"] = None
@@ -657,7 +689,9 @@ def main(
     max_turns: int = 2,
     max_new_tokens: int = 768,
     lr: float = 1e-4,
+    router_lr: float = 1e-4,
     l1_coef: float = 0.0,
+    router_mode: str = "bce",
     router_pos_coef: float = 0.02,
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
@@ -740,7 +774,9 @@ def main(
         max_turns=max_turns,
         max_new_tokens=max_new_tokens,
         lr=lr,
+        router_lr=router_lr,
         l1_coef=l1_coef,
+        router_mode=router_mode,
         router_pos_coef=router_pos_coef,
         router_warmup_steps=router_warmup_steps,
         forget_flag_mult=forget_flag_mult,
