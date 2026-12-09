@@ -157,6 +157,7 @@ def train_arm(
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
     steer_alpha: float = 0.0,
+    anchor_every: int = 0,
     use_rollout_avg: bool = False,
     rollout_window: int = 64,
     init_bias: float = -1.5,
@@ -477,8 +478,9 @@ def train_arm(
     steer_neg_n = 0
     for step in range(start_step + 1, steps + 1):
         t_step = time.time()
+        is_anchor_step = bool(anchor_every > 0 and step % anchor_every == 0 and arm in ("gated_graft", "vanilla_graft"))
         batch_tasks = rng.sample(train_tasks, k=min(prompts_per_step, len(train_tasks)))
-        episodes = rollout_batch(batch_tasks, g_count=num_gen, eval_mode=False)
+        episodes = rollout_batch(batch_tasks, g_count=num_gen, eval_mode=is_anchor_step)
 
         proxy_scores = [float(ep["best_bench"].get("score", 0.0)) for ep in episodes]
         valid_rate = sum(1 for ep in episodes if ep["best_bench"].get("valid")) / max(len(episodes), 1)
@@ -527,7 +529,9 @@ def train_arm(
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
-            need_qwen = arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom", "decouple") or beta_s > 0)
+            if is_anchor_step and is_flagged:
+                continue
+            need_qwen = (not is_anchor_step) and arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom", "decouple") or beta_s > 0)
             if (abs(a_i) < 1e-6 and not need_qwen) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
                 continue
             p_ids = ep["prompt_ids"].to("cuda")
@@ -535,7 +539,14 @@ def train_arm(
             full_ids = torch.cat([p_ids, c_ids], dim=0).unsqueeze(0)  # [1, T]
             t_p = len(p_ids)
 
-            if arm == "gated_graft":
+            if is_anchor_step:
+                # Interleaved anchor step: deploy_only=True (retain alone, forget/router off) on unflagged rollouts
+                state["deploy_only"] = True
+                state["retain_mask"] = None
+                state["forget_mask"] = None
+                state["detach_gate_in_forward"] = False
+            elif arm == "gated_graft":
+                state["deploy_only"] = False
                 r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
                 # Keep f_mask = 1.0 in backward to get exact unrouted grad for SplitMomentAdamW v_t; apply forget_flag_mult to routed m_t accumulator below
                 f_mask = torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
@@ -566,7 +577,7 @@ def train_arm(
             tok_lp = log_probs.gather(-1, c_ids.view(1, -1, 1)).squeeze(-1)  # [1, T_c]
             pg_loss = -(a_i * tok_lp.mean()) / len(episodes)
 
-            if arm == "gated_graft" and state["gate"] is not None:
+            if (not is_anchor_step) and arm == "gated_graft" and state["gate"] is not None:
                 g_comp = state["gate"][:, t_p:, :].float()
                 g_m = float(g_comp.mean().item())
                 gate_vals.append(g_m)
@@ -605,7 +616,7 @@ def train_arm(
             total_loss += float(pg_loss.item())
             n_active += 1
 
-        if arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None and n_active > 0:
+        if (not is_anchor_step) and arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None and n_active > 0:
             for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc):
                 p.grad = r_acc.to(p.dtype)
                 p.pre_routing_grad = pre_acc.to(p.dtype)
@@ -625,6 +636,8 @@ def train_arm(
                     p.grad.add_(delta)
 
         model.gradient_checkpointing_disable()
+        if arm in ("gated_graft", "vanilla_graft"):
+            state["deploy_only"] = False
         state["retain_mask"] = None
         state["forget_mask"] = None
         state["detach_gate_in_forward"] = False
@@ -746,6 +759,7 @@ def main(
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
     steer_alpha: float = 0.0,
+    anchor_every: int = 0,
     use_rollout_avg: bool = False,
     rollout_window: int = 64,
     init_bias: float = -1.5,
@@ -832,6 +846,7 @@ def main(
         forget_flag_mult=forget_flag_mult,
         bias_nudge=bias_nudge,
         steer_alpha=steer_alpha,
+        anchor_every=anchor_every,
         use_rollout_avg=use_rollout_avg,
         rollout_window=rollout_window,
         init_bias=init_bias,
