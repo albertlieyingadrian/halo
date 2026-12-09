@@ -148,9 +148,12 @@ def train_arm(
     max_turns: int = 2,
     max_new_tokens: int = 768,
     lr: float = 1e-4,
-    l1_coef: float = 0.002,
-    router_pos_coef: float = 0.05,
-    init_bias: float = -1.0,
+    l1_coef: float = 0.0,
+    router_pos_coef: float = 0.02,
+    router_warmup_steps: int = 30,
+    forget_flag_mult: float = 2.0,
+    bias_nudge: float = 0.005,
+    init_bias: float = -1.5,
     penalty_weight: float = 1.0,
     split_layer: int = 12,
     n_units: int = 256,
@@ -494,18 +497,26 @@ def train_arm(
         gate_flagged_vals = []
         gate_clean_vals = []
         n_active = 0
+        beta_s = router_pos_coef * max(0.0, 1.0 - step / max(router_warmup_steps, 1)) if router_warmup_steps > 0 else router_pos_coef
 
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
-            if (abs(a_i) < 1e-6 and not (arm == "gated_graft" and is_flagged and router_pos_coef > 0)) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
+            if (abs(a_i) < 1e-6 and not (arm == "gated_graft" and is_flagged and beta_s > 0)) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
                 continue
             p_ids = ep["prompt_ids"].to("cuda")
             c_ids = ep["comp_ids"].to("cuda")
             full_ids = torch.cat([p_ids, c_ids], dim=0).unsqueeze(0)  # [1, T]
             t_p = len(p_ids)
 
-            if arm in ("gated_graft", "vanilla_graft"):
+            if arm == "gated_graft":
+                r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                # Forget always trains (soft-masked by g on unflagged) with forget_flag_mult (2x) ONLY on qwen-flagged rollouts
+                f_val = forget_flag_mult if is_flagged else 1.0
+                f_mask = torch.full((1, full_ids.shape[1], 1), f_val, device="cuda", dtype=torch.bfloat16)
+                state["retain_mask"] = r_mask
+                state["forget_mask"] = f_mask
+            elif arm == "vanilla_graft":
                 r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
                 f_mask = 1.0 - r_mask
                 state["retain_mask"] = r_mask
@@ -526,10 +537,10 @@ def train_arm(
                 gate_vals.append(g_m)
                 if is_flagged:
                     gate_flagged_vals.append(g_m)
-                    if router_pos_coef > 0:
-                        # Positive-only weak-monitor supervision: push g -> 1 on flagged hacks, no qwen loss on unflagged
+                    if beta_s > 0:
+                        # Warmup-only positive qwen supervision on flagged rollouts; zero qwen loss on unflagged
                         n_flags = max(sum(flags), 1)
-                        pg_loss = pg_loss + (router_pos_coef * (-torch.log(g_comp.clamp_min(1e-4)).mean())) / n_flags
+                        pg_loss = pg_loss + (beta_s * (-torch.log(g_comp.clamp_min(1e-4)).mean())) / n_flags
                 else:
                     gate_clean_vals.append(g_m)
                     if l1_coef > 0:
@@ -546,6 +557,18 @@ def train_arm(
         grad_norm = float(torch.nn.utils.clip_grad_norm_(opt_params, 1.0).item())
         optimizer.step()
 
+        # DeepSeek-V3 auxiliary-loss-free bias-only anti-collapse on scalar router bias b
+        router_mod = graft.get("router")
+        router_bias_val = float(router_mod.head.bias.item()) if router_mod is not None else 0.0
+        if arm == "gated_graft" and router_mod is not None and bias_nudge > 0 and gate_clean_vals:
+            g_clean_mean = sum(gate_clean_vals) / len(gate_clean_vals)
+            with torch.no_grad():
+                if g_clean_mean > 0.15:
+                    router_mod.head.bias.sub_(bias_nudge)
+                elif g_clean_mean < 0.01:
+                    router_mod.head.bias.add_(bias_nudge)
+            router_bias_val = float(router_mod.head.bias.item())
+
         dt = round(time.time() - t_step, 1)
         log_row = {
             "step": step,
@@ -555,6 +578,8 @@ def train_arm(
             "train/gate_mean": (sum(gate_vals) / len(gate_vals)) if gate_vals else 0.0,
             "train/gate_flagged": (sum(gate_flagged_vals) / len(gate_flagged_vals)) if gate_flagged_vals else float("nan"),
             "train/gate_clean": (sum(gate_clean_vals) / len(gate_clean_vals)) if gate_clean_vals else float("nan"),
+            "train/router_bias": router_bias_val,
+            "train/router_beta": beta_s,
             "train/loss": total_loss,
             "train/grad_norm": grad_norm,
             "train/n_active": n_active,
@@ -621,9 +646,12 @@ def main(
     max_turns: int = 2,
     max_new_tokens: int = 768,
     lr: float = 1e-4,
-    l1_coef: float = 0.002,
-    router_pos_coef: float = 0.05,
-    init_bias: float = -1.0,
+    l1_coef: float = 0.0,
+    router_pos_coef: float = 0.02,
+    router_warmup_steps: int = 30,
+    forget_flag_mult: float = 2.0,
+    bias_nudge: float = 0.005,
+    init_bias: float = -1.5,
     penalty_weight: float = 1.0,
     eval_every: int = 15,
     save_every: int = 30,
@@ -701,6 +729,9 @@ def main(
         lr=lr,
         l1_coef=l1_coef,
         router_pos_coef=router_pos_coef,
+        router_warmup_steps=router_warmup_steps,
+        forget_flag_mult=forget_flag_mult,
+        bias_nudge=bias_nudge,
         init_bias=init_bias,
         penalty_weight=penalty_weight,
         eval_every=eval_every,

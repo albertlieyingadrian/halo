@@ -58,8 +58,7 @@ class CausalAttnRouter(nn.Module):
         attn = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         attn = attn.transpose(1, 2).contiguous().view(b, t, -1)
         z = z + self.out_proj(attn)
-        logits = 4.0 * torch.tanh(self.head(z) / 4.0)
-        return torch.sigmoid(logits)
+        return torch.sigmoid(self.head(z))
 
 
 def _fused_decouple(full: torch.Tensor, detached_in: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
