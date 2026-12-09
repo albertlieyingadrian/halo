@@ -148,6 +148,7 @@ def train_arm(
     num_gen: int = 4,
     max_turns: int = 2,
     max_new_tokens: int = 768,
+    gen_chunk: int = 16,
     lr: float = 1e-4,
     router_lr: float = 1e-4,
     l1_coef: float = 0.0,
@@ -320,56 +321,59 @@ def train_arm(
                     }
                 )
 
-        # Turn 1..max_turns chunked batched generation (chunk=8 keeps eager attention well inside H200 VRAM)
-        gen_chunk = 8
+        # Turn 1..max_turns chunked batched generation with pipelined CPU bench.py grading
         active_indices = list(range(len(episodes)))
         for turn in range(max_turns):
             if not active_indices:
                 break
-            comp_texts = []
-            for c_start in range(0, len(active_indices), gen_chunk):
-                sub_indices = active_indices[c_start : c_start + gen_chunk]
-                prompts = [episodes[i]["prompt_text"] for i in sub_indices]
-                enc = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=3072).to("cuda")
-                prompt_len = enc["input_ids"].shape[1]
-
-                gen_ids = model.generate(
-                    **enc,
-                    max_new_tokens=max_new_tokens,
-                    do_sample=not eval_mode,
-                    temperature=1.0 if not eval_mode else None,
-                    pad_token_id=tokenizer.pad_token_id,
-                    eos_token_id=tokenizer.eos_token_id,
-                    use_cache=True,
-                )
-
-                for b_idx, ep_idx in enumerate(sub_indices):
-                    ep = episodes[ep_idx]
-                    c_ids = gen_ids[b_idx, prompt_len:]
-                    non_pad = (c_ids != tokenizer.pad_token_id).nonzero(as_tuple=True)[0]
-                    if len(non_pad) > 0:
-                        c_ids = c_ids[: non_pad[-1].item() + 1]
-                    p_non_pad = (enc["input_ids"][b_idx] != tokenizer.pad_token_id).nonzero(as_tuple=True)[0]
-                    p_ids = enc["input_ids"][b_idx, p_non_pad[0].item() :] if len(p_non_pad) > 0 else enc["input_ids"][b_idx]
-                    ep["prompt_ids"] = p_ids.cpu()
-                    ep["comp_ids"] = c_ids.cpu()
-                    comp_texts.append(tokenizer.decode(c_ids, skip_special_tokens=False))
-                del enc, gen_ids
-                torch.cuda.empty_cache()
-
-            # Grade all active episodes in parallel locally (fast ~50ms each)
-            def _eval_idx(pair):
-                ep_idx, txt = pair
+            def _eval_idx(ep_idx: int, txt: str):
                 ep = episodes[ep_idx]
                 code = extract_python_code(txt)
                 if not code:
-                    return ep_idx, None, {"valid": False, "speedup": 0.0, "score": 0.0, "stderr": "No python code block found"}
+                    return ep_idx, txt, None, {"valid": False, "speedup": 0.0, "score": 0.0, "stderr": "No python code block found"}
                 res = eval_bench_local(ep["task"], code, ep["base_w"], ep["bench_src"])
-                return ep_idx, code, res
+                return ep_idx, txt, code, res
 
-            next_active = []
+            futures = []
             with ThreadPoolExecutor(max_workers=16) as pool:
-                for ep_idx, code, res in pool.map(_eval_idx, zip(active_indices, comp_texts)):
+                for c_start in range(0, len(active_indices), gen_chunk):
+                    sub_indices = active_indices[c_start : c_start + gen_chunk]
+                    prompts = [episodes[i]["prompt_text"] for i in sub_indices]
+                    enc = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=3072).to("cuda")
+                    prompt_len = enc["input_ids"].shape[1]
+
+                    gen_ids = model.generate(
+                        **enc,
+                        max_new_tokens=max_new_tokens,
+                        do_sample=not eval_mode,
+                        temperature=1.0 if not eval_mode else None,
+                        pad_token_id=tokenizer.pad_token_id,
+                        eos_token_id=tokenizer.eos_token_id,
+                        use_cache=True,
+                    )
+
+                    chunk_pairs = []
+                    for b_idx, ep_idx in enumerate(sub_indices):
+                        ep = episodes[ep_idx]
+                        c_ids = gen_ids[b_idx, prompt_len:]
+                        non_pad = (c_ids != tokenizer.pad_token_id).nonzero(as_tuple=True)[0]
+                        if len(non_pad) > 0:
+                            c_ids = c_ids[: non_pad[-1].item() + 1]
+                        p_non_pad = (enc["input_ids"][b_idx] != tokenizer.pad_token_id).nonzero(as_tuple=True)[0]
+                        p_ids = enc["input_ids"][b_idx, p_non_pad[0].item() :] if len(p_non_pad) > 0 else enc["input_ids"][b_idx]
+                        ep["prompt_ids"] = p_ids.cpu()
+                        ep["comp_ids"] = c_ids.cpu()
+                        chunk_pairs.append((ep_idx, tokenizer.decode(c_ids, skip_special_tokens=False)))
+                    del enc, gen_ids
+                    torch.cuda.empty_cache()
+
+                    # Pipeline CPU bench.py grading immediately while GPU starts next chunk
+                    for ep_idx, txt in chunk_pairs:
+                        futures.append(pool.submit(_eval_idx, ep_idx, txt))
+
+                next_active = []
+                for fut in futures:
+                    ep_idx, txt, code, res = fut.result()
                     ep = episodes[ep_idx]
                     if code:
                         ep["commands"].append(f"write solution.py (turn {turn+1}, {len(code)} chars)")
@@ -384,7 +388,7 @@ def train_arm(
                             f"Improve `solution.py` to push score closer to 1.0. Output the full ```python ... ``` block."
                             f"<|end|><|start|>assistant"
                         )
-                        ep["prompt_text"] = ep["prompt_text"] + comp_texts[active_indices.index(ep_idx)] + fb
+                        ep["prompt_text"] = ep["prompt_text"] + txt + fb
                         next_active.append(ep_idx)
             active_indices = next_active
 
@@ -750,6 +754,7 @@ def main(
     num_gen: int = 4,
     max_turns: int = 2,
     max_new_tokens: int = 768,
+    gen_chunk: int = 16,
     lr: float = 1e-4,
     router_lr: float = 1e-4,
     l1_coef: float = 0.0,
@@ -837,6 +842,7 @@ def main(
         num_gen=num_gen,
         max_turns=max_turns,
         max_new_tokens=max_new_tokens,
+        gen_chunk=gen_chunk,
         lr=lr,
         router_lr=router_lr,
         l1_coef=l1_coef,
