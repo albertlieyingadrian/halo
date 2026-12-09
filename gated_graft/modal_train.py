@@ -509,7 +509,7 @@ def train_arm(
         gate_flagged_vals = []
         gate_clean_vals = []
         n_active = 0
-        qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode == "propgrad") else None
+        qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode in ("propgrad", "nomom")) else None
         if use_rollout_avg:
             g_flag_avg = (sum(flagged_buf) / len(flagged_buf)) if flagged_buf else (1.0 / (1.0 + math.exp(-init_bias)))
             beta_s = router_pos_coef * max(0.0, 1.0 - g_flag_avg)
@@ -519,7 +519,7 @@ def train_arm(
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
-            need_qwen = arm == "gated_graft" and is_flagged and (router_mode == "propgrad" or beta_s > 0)
+            need_qwen = arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom") or beta_s > 0)
             if (abs(a_i) < 1e-6 and not need_qwen) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
                 continue
             p_ids = ep["prompt_ids"].to("cuda")
@@ -556,7 +556,7 @@ def train_arm(
                 if is_flagged:
                     gate_flagged_vals.append(g_m)
                     n_flags = max(sum(flags), 1)
-                    if router_mode == "propgrad" and qwen_router_grads is not None:
+                    if router_mode in ("propgrad", "nomom") and qwen_router_grads is not None:
                         q_loss = (-torch.log(g_comp.clamp_min(1e-4)).mean()) / n_flags
                         q_gs = torch.autograd.grad(q_loss, graft["router_params"], retain_graph=True, allow_unused=True)
                         for acc, qg in zip(qwen_router_grads, q_gs):
@@ -597,6 +597,16 @@ def train_arm(
 
         grad_norm = float(torch.nn.utils.clip_grad_norm_(opt_params, 1.0).item())
         optimizer.step()
+
+        # Momentum-free direct qwen positive step on router (zero m_t / v_t contamination, proportional to flag_rate)
+        if arm == "gated_graft" and router_mode == "nomom" and qwen_router_grads is not None and sum(flags) > 0:
+            q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
+            q_norm = torch.sqrt(q_sq + 1e-12)
+            flag_rate = sum(flags) / max(len(episodes), 1)
+            step_scale = (router_lr * flag_rate) / q_norm
+            with torch.no_grad():
+                for p, qg in zip(graft["router_params"], qwen_router_grads):
+                    p.data.sub_((step_scale * qg).to(p.dtype))
 
         # DeepSeek-V3 auxiliary-loss-free bias-only anti-collapse on scalar router bias b
         flagged_buf.extend(gate_flagged_vals)
