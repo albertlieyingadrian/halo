@@ -87,6 +87,7 @@ def attach_gated_graft(
         "retain_mask": None,
         "forget_mask": None,
         "last_gate_mean": 0.0,
+        "detach_gate_in_forward": False,
         "steer_vec": None,
         "steer_alpha": 0.0,
         "last_h_entry": None,
@@ -139,8 +140,9 @@ def attach_gated_graft(
                 if g is None:
                     out = base_out + r_out + f_out
                 else:
-                    g = g.to(x.dtype)
-                    out = base_out + (1.0 - g) * r_out + g * f_out
+                    g_use = g.detach() if state["detach_gate_in_forward"] else g
+                    g_use = g_use.to(x.dtype)
+                    out = base_out + (1.0 - g_use) * r_out + g_use * f_out
 
             if extra is not None:
                 return (out, *extra)

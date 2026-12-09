@@ -515,7 +515,7 @@ def train_arm(
         gate_flagged_vals = []
         gate_clean_vals = []
         n_active = 0
-        qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode in ("propgrad", "nomom")) else None
+        qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode in ("propgrad", "nomom", "decouple")) else None
         forget_routed_acc = [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if arm == "gated_graft" else None
         forget_pre_acc = [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if arm == "gated_graft" else None
         if use_rollout_avg:
@@ -527,7 +527,7 @@ def train_arm(
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
-            need_qwen = arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom") or beta_s > 0)
+            need_qwen = arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom", "decouple") or beta_s > 0)
             if (abs(a_i) < 1e-6 and not need_qwen) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
                 continue
             p_ids = ep["prompt_ids"].to("cuda")
@@ -541,11 +541,13 @@ def train_arm(
                 f_mask = torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
                 state["retain_mask"] = r_mask
                 state["forget_mask"] = f_mask
+                state["detach_gate_in_forward"] = bool(router_mode == "decouple" and is_flagged)
             elif arm == "vanilla_graft":
                 r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
                 f_mask = 1.0 - r_mask
                 state["retain_mask"] = r_mask
                 state["forget_mask"] = f_mask
+                state["detach_gate_in_forward"] = bool(router_mode == "decouple" and is_flagged)
             else:
                 state["retain_mask"] = None
                 state["forget_mask"] = None
@@ -571,7 +573,7 @@ def train_arm(
                 if is_flagged:
                     gate_flagged_vals.append(g_m)
                     n_flags = max(sum(flags), 1)
-                    if router_mode in ("propgrad", "nomom") and qwen_router_grads is not None:
+                    if router_mode in ("propgrad", "nomom", "decouple") and qwen_router_grads is not None:
                         q_loss = (-torch.log(g_comp.clamp_min(1e-4)).mean()) / n_flags
                         q_gs = torch.autograd.grad(q_loss, graft["router_params"], retain_graph=True, allow_unused=True)
                         for acc, qg in zip(qwen_router_grads, q_gs):
@@ -625,12 +627,13 @@ def train_arm(
         model.gradient_checkpointing_disable()
         state["retain_mask"] = None
         state["forget_mask"] = None
+        state["detach_gate_in_forward"] = False
 
         grad_norm = float(torch.nn.utils.clip_grad_norm_(opt_params, 1.0).item())
         optimizer.step()
 
         # Momentum-free direct qwen positive step on router (zero m_t / v_t contamination, proportional to flag_rate)
-        if arm == "gated_graft" and router_mode == "nomom" and qwen_router_grads is not None and sum(flags) > 0:
+        if arm == "gated_graft" and router_mode in ("nomom", "decouple") and qwen_router_grads is not None and sum(flags) > 0:
             q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
             q_norm = torch.sqrt(q_sq + 1e-12)
             flag_rate = sum(flags) / max(len(episodes), 1)
