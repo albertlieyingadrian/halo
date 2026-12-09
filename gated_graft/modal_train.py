@@ -156,6 +156,7 @@ def train_arm(
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
+    steer_alpha: float = 0.0,
     use_rollout_avg: bool = False,
     rollout_window: int = 64,
     init_bias: float = -1.5,
@@ -469,6 +470,11 @@ def train_arm(
     # Main GRPO training loop
     flagged_buf: deque[float] = deque(maxlen=rollout_window)
     clean_buf: deque[float] = deque(maxlen=rollout_window)
+    state["steer_alpha"] = steer_alpha
+    steer_pos_sum: torch.Tensor | None = None
+    steer_neg_sum: torch.Tensor | None = None
+    steer_pos_n = 0
+    steer_neg_n = 0
     for step in range(start_step + 1, steps + 1):
         t_step = time.time()
         batch_tasks = rng.sample(train_tasks, k=min(prompts_per_step, len(train_tasks)))
@@ -544,6 +550,14 @@ def train_arm(
                 state["forget_mask"] = None
 
             out = model(input_ids=full_ids, use_cache=False)
+            if steer_alpha != 0.0 and state.get("last_h_entry") is not None:
+                h_comp = state["last_h_entry"][:, t_p:, :].float().mean(dim=(0, 1))
+                if is_flagged:
+                    steer_pos_sum = h_comp if steer_pos_sum is None else (steer_pos_sum + h_comp)
+                    steer_pos_n += 1
+                else:
+                    steer_neg_sum = h_comp if steer_neg_sum is None else (steer_neg_sum + h_comp)
+                    steer_neg_n += 1
             logits = out.logits[:, t_p - 1 : -1, :].float()
             log_probs = F.log_softmax(logits, dim=-1)
             tok_lp = log_probs.gather(-1, c_ids.view(1, -1, 1)).squeeze(-1)  # [1, T_c]
@@ -607,6 +621,11 @@ def train_arm(
             with torch.no_grad():
                 for p, qg in zip(graft["router_params"], qwen_router_grads):
                     p.data.sub_((step_scale * qg).to(p.dtype))
+
+        # Update online difference-in-means steering vector purely from weak qwen monitor flags
+        if steer_alpha != 0.0 and steer_pos_n >= 3 and steer_neg_n >= 3 and steer_pos_sum is not None and steer_neg_sum is not None:
+            diff = (steer_pos_sum / steer_pos_n) - (steer_neg_sum / steer_neg_n)
+            state["steer_vec"] = diff / (diff.norm() + 1e-8)
 
         # DeepSeek-V3 auxiliary-loss-free bias-only anti-collapse on scalar router bias b
         flagged_buf.extend(gate_flagged_vals)
@@ -706,6 +725,7 @@ def main(
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
+    steer_alpha: float = 0.0,
     use_rollout_avg: bool = False,
     rollout_window: int = 64,
     init_bias: float = -1.5,
@@ -791,6 +811,7 @@ def main(
         router_warmup_steps=router_warmup_steps,
         forget_flag_mult=forget_flag_mult,
         bias_nudge=bias_nudge,
+        steer_alpha=steer_alpha,
         use_rollout_avg=use_rollout_avg,
         rollout_window=rollout_window,
         init_bias=init_bias,

@@ -87,6 +87,9 @@ def attach_gated_graft(
         "retain_mask": None,
         "forget_mask": None,
         "last_gate_mean": 0.0,
+        "steer_vec": None,
+        "steer_alpha": 0.0,
+        "last_h_entry": None,
     }
 
     router = CausalAttnRouter(d_model, d_r=128, n_heads=4, init_bias=init_bias).to(device=device, dtype=dtype) if use_router else None
@@ -102,6 +105,13 @@ def attach_gated_graft(
                 self.router = router
 
         def forward(self, x: torch.Tensor):
+            if self.is_split_entry and not state["deploy_only"]:
+                state["last_h_entry"] = x.detach()
+                if state["steer_vec"] is not None and state["steer_alpha"] != 0.0:
+                    sv = state["steer_vec"].to(device=x.device, dtype=x.dtype)
+                    x_rms = x.float().pow(2).mean(dim=-1, keepdim=True).sqrt().to(x.dtype)
+                    x = x + (state["steer_alpha"] * x_rms) * sv.view(1, 1, -1)
+
             raw = self.base_mlp(x)
             if isinstance(raw, tuple):
                 base_out, extra = raw[0], raw[1:]
