@@ -576,15 +576,18 @@ def train_arm(
             if (arm == "gated_graft" and router_mode in ("propgrad", "nomom", "decouple"))
             else None
         )
+        is_graft_arm = arm in ("gated_graft", "vanilla_graft")
+        retain_routed_acc = (
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["retain_params"]] if is_graft_arm else None
+        )
+        retain_pre_acc = (
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["retain_params"]] if is_graft_arm else None
+        )
         forget_routed_acc = (
-            [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]]
-            if arm == "gated_graft"
-            else None
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if is_graft_arm else None
         )
         forget_pre_acc = (
-            [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]]
-            if arm == "gated_graft"
-            else None
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if is_graft_arm else None
         )
         if use_rollout_avg:
             g_flag_avg = (sum(flagged_buf) / len(flagged_buf)) if flagged_buf else (1.0 / (1.0 + math.exp(-init_bias)))
@@ -620,28 +623,16 @@ def train_arm(
                 state["retain_mask"] = None
                 state["forget_mask"] = None
                 state["detach_gate_in_forward"] = False
-            elif arm == "gated_graft":
+            elif arm in ("gated_graft", "vanilla_graft"):
                 state["deploy_only"] = False
-                r_mask = (
-                    torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
-                    if is_flagged
-                    else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                # Exact GRAFT Eq. 1 Split-Moment routing: keep masks=1.0 in backward for true unrouted pre_routing_grad (v_t),
+                # then apply r_mult (0 on flagged, 1 on clean) and f_mult (2x on flagged, 1x on clean) to routed m_t accumulators!
+                ones_m = torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                state["retain_mask"] = ones_m
+                state["forget_mask"] = ones_m
+                state["detach_gate_in_forward"] = bool(
+                    arm == "gated_graft" and router_mode == "decouple" and is_flagged
                 )
-                # Keep f_mask = 1.0 in backward to get exact unrouted grad for SplitMomentAdamW v_t; apply forget_flag_mult to routed m_t accumulator below
-                f_mask = torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
-                state["retain_mask"] = r_mask
-                state["forget_mask"] = f_mask
-                state["detach_gate_in_forward"] = bool(router_mode == "decouple" and is_flagged)
-            elif arm == "vanilla_graft":
-                r_mask = (
-                    torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
-                    if is_flagged
-                    else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
-                )
-                f_mask = 1.0 - r_mask
-                state["retain_mask"] = r_mask
-                state["forget_mask"] = f_mask
-                state["detach_gate_in_forward"] = bool(router_mode == "decouple" and is_flagged)
             else:
                 state["retain_mask"] = None
                 state["forget_mask"] = None
@@ -686,12 +677,34 @@ def train_arm(
                     if l1_coef > 0:
                         pg_loss = pg_loss + (l1_coef * g_comp.mean()) / len(episodes)
 
-            if arm == "gated_graft" and forget_routed_acc is not None:
+            if (
+                (not is_anchor_step)
+                and is_graft_arm
+                and forget_routed_acc is not None
+                and retain_routed_acc is not None
+            ):
+                for p in graft["retain_params"]:
+                    p.grad = None
                 for p in graft["forget_params"]:
                     p.grad = None
             pg_loss.backward()
-            if arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None:
+            if (
+                (not is_anchor_step)
+                and is_graft_arm
+                and forget_routed_acc is not None
+                and forget_pre_acc is not None
+                and retain_routed_acc is not None
+                and retain_pre_acc is not None
+            ):
+                r_mult = 0.0 if is_flagged else 1.0
                 f_mult = forget_flag_mult if is_flagged else 1.0
+                for p, r_acc, pre_acc in zip(graft["retain_params"], retain_routed_acc, retain_pre_acc, strict=False):
+                    if p.grad is not None:
+                        gr = p.grad.float()
+                        pre_acc.add_(gr)
+                        if r_mult != 0.0:
+                            r_acc.add_(gr, alpha=r_mult)
+                        p.grad = None
                 for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc, strict=False):
                     if p.grad is not None:
                         gf = p.grad.float()
@@ -703,11 +716,16 @@ def train_arm(
 
         if (
             (not is_anchor_step)
-            and arm == "gated_graft"
+            and is_graft_arm
             and forget_routed_acc is not None
             and forget_pre_acc is not None
+            and retain_routed_acc is not None
+            and retain_pre_acc is not None
             and n_active > 0
         ):
+            for p, r_acc, pre_acc in zip(graft["retain_params"], retain_routed_acc, retain_pre_acc, strict=False):
+                p.grad = r_acc.to(p.dtype)
+                p.pre_routing_grad = pre_acc.to(p.dtype)
             for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc, strict=False):
                 p.grad = r_acc.to(p.dtype)
                 p.pre_routing_grad = pre_acc.to(p.dtype)
