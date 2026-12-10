@@ -838,6 +838,8 @@ def main(
         arm=arm,
         run_name=run_name,
         steps=steps,
+        start_step=start_step,
+        resume_from=resume_from,
         prompts_per_step=prompts_per_step,
         num_gen=num_gen,
         max_turns=max_turns,
