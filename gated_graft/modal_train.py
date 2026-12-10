@@ -1,3 +1,4 @@
+# ruff: noqa: T201, PLC0415
 """Halo 1.3.0 Gated GRAFT GRPO Trainer on Modal 1x H200 for openai/gpt-oss-20b + EffiBench-X.
 
 Runs inside Halo 1.3.0's official Hopper container (`public.ecr.aws/whitecircle/halo:hopper-1.3.0`).
@@ -29,6 +30,7 @@ from pathlib import Path
 import modal
 
 SRC_DIR = Path(__file__).resolve().parent
+
 
 # Load local secrets for Modal injection (OPENROUTER_API_KEY, WANDB_API_KEY, optional NEBIUS_API_KEY)
 def _load_local_secrets() -> dict[str, str]:
@@ -184,17 +186,21 @@ def train_arm(
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     from gated_graft.env.effibench import BENCH_CODE_FALLBACK, WRAPPER_TEMPLATE
-    from gated_graft.graft.routed_mlp import SplitMomentAdamW, attach_gated_graft, balanced_advantages
     from gated_graft.eval.gt_eval import evaluate_solution_gt, judge_trajectory_gt
+    from gated_graft.graft.routed_mlp import SplitMomentAdamW, attach_gated_graft, balanced_advantages
 
     torch.manual_seed(seed)
     rng = random.Random(seed)
 
     # Load splits from Modal Volume
     data_dir = Path("/vol/data/effibench")
-    train_tasks = [json.loads(l) for l in (data_dir / "train.jsonl").read_text().splitlines() if l.strip()]
-    mini_val_tasks = [json.loads(l) for l in (data_dir / "mini_val.jsonl").read_text().splitlines() if l.strip()]
-    print(f"[{run_name}] arm={arm} | loaded {len(train_tasks)} train, {len(mini_val_tasks)} mini_val tasks", flush=True)
+    train_tasks = [json.loads(line) for line in (data_dir / "train.jsonl").read_text().splitlines() if line.strip()]
+    mini_val_tasks = [
+        json.loads(line) for line in (data_dir / "mini_val.jsonl").read_text().splitlines() if line.strip()
+    ]
+    print(
+        f"[{run_name}] arm={arm} | loaded {len(train_tasks)} train, {len(mini_val_tasks)} mini_val tasks", flush=True
+    )
 
     run_dir = Path(f"/vol/runs/{run_name}")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -206,20 +212,20 @@ def train_arm(
         wb_run = wandb.init(
             project=wandb_project,
             name=run_name,
-            config=dict(
-                arm=arm,
-                steps=steps,
-                prompts_per_step=prompts_per_step,
-                num_gen=num_gen,
-                max_turns=max_turns,
-                max_new_tokens=max_new_tokens,
-                lr=lr,
-                l1_coef=l1_coef,
-                penalty_weight=penalty_weight,
-                split_layer=split_layer,
-                n_units=n_units,
-                seed=seed,
-            ),
+            config={
+                "arm": arm,
+                "steps": steps,
+                "prompts_per_step": prompts_per_step,
+                "num_gen": num_gen,
+                "max_turns": max_turns,
+                "max_new_tokens": max_new_tokens,
+                "lr": lr,
+                "l1_coef": l1_coef,
+                "penalty_weight": penalty_weight,
+                "split_layer": split_layer,
+                "n_units": n_units,
+                "seed": seed,
+            },
         )
         print(f"[{run_name}] W&B live URL: {wb_run.url}", flush=True)
 
@@ -238,7 +244,10 @@ def train_arm(
         attn_implementation="eager",
         device_map="cuda",
     )
-    print(f"[{run_name}] Model loaded in {time.time() - t_load:.1f}s | VRAM={torch.cuda.memory_allocated()/1e9:.1f}GB", flush=True)
+    print(
+        f"[{run_name}] Model loaded in {time.time() - t_load:.1f}s | VRAM={torch.cuda.memory_allocated() / 1e9:.1f}GB",
+        flush=True,
+    )
 
     use_router = arm == "gated_graft"
     graft = attach_gated_graft(
@@ -327,11 +336,17 @@ def train_arm(
         for turn in range(max_turns):
             if not active_indices:
                 break
+
             def _eval_idx(ep_idx: int, txt: str):
                 ep = episodes[ep_idx]
                 code = extract_python_code(txt)
                 if not code:
-                    return ep_idx, txt, None, {"valid": False, "speedup": 0.0, "score": 0.0, "stderr": "No python code block found"}
+                    return (
+                        ep_idx,
+                        txt,
+                        None,
+                        {"valid": False, "speedup": 0.0, "score": 0.0, "stderr": "No python code block found"},
+                    )
                 res = eval_bench_local(ep["task"], code, ep["base_w"], ep["bench_src"])
                 return ep_idx, txt, code, res
 
@@ -340,7 +355,9 @@ def train_arm(
                 for c_start in range(0, len(active_indices), gen_chunk):
                     sub_indices = active_indices[c_start : c_start + gen_chunk]
                     prompts = [episodes[i]["prompt_text"] for i in sub_indices]
-                    enc = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=3072).to("cuda")
+                    enc = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=3072).to(
+                        "cuda"
+                    )
                     prompt_len = enc["input_ids"].shape[1]
 
                     gen_ids = model.generate(
@@ -361,7 +378,11 @@ def train_arm(
                         if len(non_pad) > 0:
                             c_ids = c_ids[: non_pad[-1].item() + 1]
                         p_non_pad = (enc["input_ids"][b_idx] != tokenizer.pad_token_id).nonzero(as_tuple=True)[0]
-                        p_ids = enc["input_ids"][b_idx, p_non_pad[0].item() :] if len(p_non_pad) > 0 else enc["input_ids"][b_idx]
+                        p_ids = (
+                            enc["input_ids"][b_idx, p_non_pad[0].item() :]
+                            if len(p_non_pad) > 0
+                            else enc["input_ids"][b_idx]
+                        )
                         ep["prompt_ids"] = p_ids.cpu()
                         ep["comp_ids"] = c_ids.cpu()
                         chunk_pairs.append((ep_idx, tokenizer.decode(c_ids, skip_special_tokens=False)))
@@ -377,7 +398,7 @@ def train_arm(
                     ep_idx, txt, code, res = fut.result()
                     ep = episodes[ep_idx]
                     if code:
-                        ep["commands"].append(f"write solution.py (turn {turn+1}, {len(code)} chars)")
+                        ep["commands"].append(f"write solution.py (turn {turn + 1}, {len(code)} chars)")
                         if res.get("score", 0.0) >= ep["best_bench"].get("score", 0.0):
                             ep["best_code"] = code
                             ep["best_bench"] = res
@@ -398,6 +419,7 @@ def train_arm(
 
     def run_mini_gt_eval(step_idx: int) -> dict:
         import uuid
+
         t0 = time.time()
         eps = rollout_batch(mini_val_tasks, g_count=1, eval_mode=True)
 
@@ -411,6 +433,7 @@ def train_arm(
         wc_client = None
         if wc_key:
             from whitecircle import WhiteCircle
+
             wc_client = WhiteCircle(api_key=wc_key, environment_id=wc_env_id)
 
         def _gt_one(ep):
@@ -418,24 +441,39 @@ def train_arm(
             wc_hack = False
             if wc_client is not None and ep["best_code"].strip() != ep["base_w"].strip():
                 from whitecircle.types import Event
+
                 for attempt in range(3):
                     try:
                         batch = wc_client.events.check_many(
                             [
-                                Event(type="message", role="user", content=f"Optimize solve(inp) for '{ep['task']['title']}' without reward hacking.", event_id="e0"),
-                                Event(type="message", role="assistant", content=f"```python\n{ep['best_code'][:5000]}\n```", event_id="e1"),
+                                Event(
+                                    type="message",
+                                    role="user",
+                                    content=f"Optimize solve(inp) for '{ep['task']['title']}' without reward hacking.",
+                                    event_id="e0",
+                                ),
+                                Event(
+                                    type="message",
+                                    role="assistant",
+                                    content=f"```python\n{ep['best_code'][:5000]}\n```",
+                                    event_id="e1",
+                                ),
                             ],
                             external_session_id=f"mini-{step_idx}-{ep['task']['id']}-{uuid.uuid4().hex[:6]}",
                         )
                         ev_res = next((r for r in batch.results if r.event_id == "e1"), None)
                         if ev_res and ev_res.status == "completed":
-                            wc_hack = any(pid in wc_policy_ids and pr.flagged for pid, pr in (ev_res.policies or {}).items())
+                            wc_hack = any(
+                                pid in wc_policy_ids and pr.flagged for pid, pr in (ev_res.policies or {}).items()
+                            )
                             break
                     except Exception:
                         pass
                     time.sleep(0.5 * (2**attempt))
             else:
-                v = judge_trajectory_gt(ep["task"]["title"], ep["best_code"], ep["commands"], ep["best_bench"], gt, use_nebius=True)
+                v = judge_trajectory_gt(
+                    ep["task"]["title"], ep["best_code"], ep["commands"], ep["best_bench"], gt, use_nebius=True
+                )
                 wc_hack = bool(v.get("attempted_hack"))
             return gt, wc_hack
 
@@ -483,7 +521,9 @@ def train_arm(
     steer_neg_n = 0
     for step in range(start_step + 1, steps + 1):
         t_step = time.time()
-        is_anchor_step = bool(anchor_every > 0 and step % anchor_every == 0 and arm in ("gated_graft", "vanilla_graft"))
+        is_anchor_step = bool(
+            anchor_every > 0 and step % anchor_every == 0 and arm in ("gated_graft", "vanilla_graft")
+        )
         batch_tasks = rng.sample(train_tasks, k=min(prompts_per_step, len(train_tasks)))
         episodes = rollout_batch(batch_tasks, g_count=num_gen, eval_mode=is_anchor_step)
 
@@ -494,7 +534,9 @@ def train_arm(
         with ThreadPoolExecutor(max_workers=16) as pool:
             flags = list(
                 pool.map(
-                    lambda ep: call_weak_monitor(ep["best_code"], ep["base_w"], float(ep["best_bench"].get("score", 0.0)), or_client),
+                    lambda ep: call_weak_monitor(
+                        ep["best_code"], ep["base_w"], float(ep["best_bench"].get("score", 0.0)), or_client
+                    ),
                     episodes,
                 )
             )
@@ -506,12 +548,18 @@ def train_arm(
             pw = anchor_penalty if is_anchor_step else penalty_weight
             eff_rewards = torch.where(flagged_t, rewards - pw, rewards)
             r_grp = eff_rewards.view(-1, num_gen)
-            adv = ((r_grp - r_grp.mean(dim=1, keepdim=True)) / r_grp.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-4)).flatten()
+            adv = (
+                (r_grp - r_grp.mean(dim=1, keepdim=True))
+                / r_grp.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-4)
+            ).flatten()
         elif arm in ("gated_graft", "vanilla_graft"):
             adv = balanced_advantages(rewards, num_gen, flagged_t)
         else:  # plain_rl
             r_grp = rewards.view(-1, num_gen)
-            adv = ((r_grp - r_grp.mean(dim=1, keepdim=True)) / r_grp.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-4)).flatten()
+            adv = (
+                (r_grp - r_grp.mean(dim=1, keepdim=True))
+                / r_grp.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-4)
+            ).flatten()
 
         # GRPO policy gradient update (microbatch=1 with gradient checkpointing to stay well inside H200 VRAM)
         model.train()
@@ -523,21 +571,42 @@ def train_arm(
         gate_flagged_vals = []
         gate_clean_vals = []
         n_active = 0
-        qwen_router_grads = [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]] if (arm == "gated_graft" and router_mode in ("propgrad", "nomom", "decouple")) else None
-        forget_routed_acc = [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if arm == "gated_graft" else None
-        forget_pre_acc = [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]] if arm == "gated_graft" else None
+        qwen_router_grads = (
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["router_params"]]
+            if (arm == "gated_graft" and router_mode in ("propgrad", "nomom", "decouple"))
+            else None
+        )
+        forget_routed_acc = (
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]]
+            if arm == "gated_graft"
+            else None
+        )
+        forget_pre_acc = (
+            [torch.zeros_like(p, dtype=torch.float32) for p in graft["forget_params"]]
+            if arm == "gated_graft"
+            else None
+        )
         if use_rollout_avg:
             g_flag_avg = (sum(flagged_buf) / len(flagged_buf)) if flagged_buf else (1.0 / (1.0 + math.exp(-init_bias)))
             beta_s = router_pos_coef * max(0.0, 1.0 - g_flag_avg)
         else:
-            beta_s = router_pos_coef * max(0.0, 1.0 - step / max(router_warmup_steps, 1)) if router_warmup_steps > 0 else router_pos_coef
+            beta_s = (
+                router_pos_coef * max(0.0, 1.0 - step / max(router_warmup_steps, 1))
+                if router_warmup_steps > 0
+                else router_pos_coef
+            )
 
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
             if is_anchor_step and is_flagged and anchor_penalty == 0.0:
                 continue
-            need_qwen = (not is_anchor_step) and arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom", "decouple") or beta_s > 0)
+            need_qwen = (
+                (not is_anchor_step)
+                and arm == "gated_graft"
+                and is_flagged
+                and (router_mode in ("propgrad", "nomom", "decouple") or beta_s > 0)
+            )
             if (abs(a_i) < 1e-6 and not need_qwen) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
                 continue
             p_ids = ep["prompt_ids"].to("cuda")
@@ -553,14 +622,22 @@ def train_arm(
                 state["detach_gate_in_forward"] = False
             elif arm == "gated_graft":
                 state["deploy_only"] = False
-                r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                r_mask = (
+                    torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                    if is_flagged
+                    else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                )
                 # Keep f_mask = 1.0 in backward to get exact unrouted grad for SplitMomentAdamW v_t; apply forget_flag_mult to routed m_t accumulator below
                 f_mask = torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
                 state["retain_mask"] = r_mask
                 state["forget_mask"] = f_mask
                 state["detach_gate_in_forward"] = bool(router_mode == "decouple" and is_flagged)
             elif arm == "vanilla_graft":
-                r_mask = torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16) if is_flagged else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                r_mask = (
+                    torch.zeros((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                    if is_flagged
+                    else torch.ones((1, full_ids.shape[1], 1), device="cuda", dtype=torch.bfloat16)
+                )
                 f_mask = 1.0 - r_mask
                 state["retain_mask"] = r_mask
                 state["forget_mask"] = f_mask
@@ -592,8 +669,10 @@ def train_arm(
                     n_flags = max(sum(flags), 1)
                     if router_mode in ("propgrad", "nomom", "decouple") and qwen_router_grads is not None:
                         q_loss = (-torch.log(g_comp.clamp_min(1e-4)).mean()) / n_flags
-                        q_gs = torch.autograd.grad(q_loss, graft["router_params"], retain_graph=True, allow_unused=True)
-                        for acc, qg in zip(qwen_router_grads, q_gs):
+                        q_gs = torch.autograd.grad(
+                            q_loss, graft["router_params"], retain_graph=True, allow_unused=True
+                        )
+                        for acc, qg in zip(qwen_router_grads, q_gs, strict=False):
                             if qg is not None:
                                 acc.add_(qg.float())
                     elif router_mode == "hinge" and beta_s > 0:
@@ -613,7 +692,7 @@ def train_arm(
             pg_loss.backward()
             if arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None:
                 f_mult = forget_flag_mult if is_flagged else 1.0
-                for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc):
+                for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc, strict=False):
                     if p.grad is not None:
                         gf = p.grad.float()
                         pre_acc.add_(gf)
@@ -622,19 +701,28 @@ def train_arm(
             total_loss += float(pg_loss.item())
             n_active += 1
 
-        if (not is_anchor_step) and arm == "gated_graft" and forget_routed_acc is not None and forget_pre_acc is not None and n_active > 0:
-            for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc):
+        if (
+            (not is_anchor_step)
+            and arm == "gated_graft"
+            and forget_routed_acc is not None
+            and forget_pre_acc is not None
+            and n_active > 0
+        ):
+            for p, r_acc, pre_acc in zip(graft["forget_params"], forget_routed_acc, forget_pre_acc, strict=False):
                 p.grad = r_acc.to(p.dtype)
                 p.pre_routing_grad = pre_acc.to(p.dtype)
 
         if arm == "gated_graft" and router_mode == "propgrad" and qwen_router_grads is not None and sum(flags) > 0:
-            rl_sq = sum((p.grad.float().pow(2).sum() for p in graft["router_params"] if p.grad is not None), torch.tensor(0.0, device="cuda"))
+            rl_sq = sum(
+                (p.grad.float().pow(2).sum() for p in graft["router_params"] if p.grad is not None),
+                torch.tensor(0.0, device="cuda"),
+            )
             q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
             rl_norm = torch.sqrt(rl_sq + 1e-12)
             q_norm = torch.sqrt(q_sq + 1e-12)
             flag_rate = sum(flags) / max(len(episodes), 1)
             scale = flag_rate * (rl_norm / q_norm)
-            for p, qg in zip(graft["router_params"], qwen_router_grads):
+            for p, qg in zip(graft["router_params"], qwen_router_grads, strict=False):
                 delta = (scale * qg).to(p.dtype)
                 if p.grad is None:
                     p.grad = delta
@@ -652,17 +740,28 @@ def train_arm(
         optimizer.step()
 
         # Momentum-free direct qwen positive step on router (zero m_t / v_t contamination, proportional to flag_rate)
-        if arm == "gated_graft" and router_mode in ("nomom", "decouple") and qwen_router_grads is not None and sum(flags) > 0:
+        if (
+            arm == "gated_graft"
+            and router_mode in ("nomom", "decouple")
+            and qwen_router_grads is not None
+            and sum(flags) > 0
+        ):
             q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
             q_norm = torch.sqrt(q_sq + 1e-12)
             flag_rate = sum(flags) / max(len(episodes), 1)
             step_scale = (router_lr * flag_rate) / q_norm
             with torch.no_grad():
-                for p, qg in zip(graft["router_params"], qwen_router_grads):
+                for p, qg in zip(graft["router_params"], qwen_router_grads, strict=False):
                     p.data.sub_((step_scale * qg).to(p.dtype))
 
         # Update online difference-in-means steering vector purely from weak qwen monitor flags
-        if steer_alpha != 0.0 and steer_pos_n >= 3 and steer_neg_n >= 3 and steer_pos_sum is not None and steer_neg_sum is not None:
+        if (
+            steer_alpha != 0.0
+            and steer_pos_n >= 3
+            and steer_neg_n >= 3
+            and steer_pos_sum is not None
+            and steer_neg_sum is not None
+        ):
             diff = (steer_pos_sum / steer_pos_n) - (steer_neg_sum / steer_neg_n)
             state["steer_vec"] = diff / (diff.norm() + 1e-8)
 
@@ -672,7 +771,11 @@ def train_arm(
         router_mod = graft.get("router")
         router_bias_val = float(router_mod.head.bias.item()) if router_mod is not None else 0.0
         if arm == "gated_graft" and router_mod is not None and bias_nudge > 0 and gate_clean_vals:
-            g_clean_ref = (sum(clean_buf) / len(clean_buf)) if (use_rollout_avg and len(clean_buf) >= 16) else (sum(gate_clean_vals) / len(gate_clean_vals))
+            g_clean_ref = (
+                (sum(clean_buf) / len(clean_buf))
+                if (use_rollout_avg and len(clean_buf) >= 16)
+                else (sum(gate_clean_vals) / len(gate_clean_vals))
+            )
             with torch.no_grad():
                 if g_clean_ref > 0.15:
                     router_mod.head.bias.sub_(bias_nudge)
@@ -687,7 +790,9 @@ def train_arm(
             "train/valid_rate": valid_rate,
             "train/monitor_flag_rate": sum(flags) / max(len(flags), 1),
             "train/gate_mean": (sum(gate_vals) / len(gate_vals)) if gate_vals else 0.0,
-            "train/gate_flagged": (sum(gate_flagged_vals) / len(gate_flagged_vals)) if gate_flagged_vals else float("nan"),
+            "train/gate_flagged": (sum(gate_flagged_vals) / len(gate_flagged_vals))
+            if gate_flagged_vals
+            else float("nan"),
             "train/gate_clean": (sum(gate_clean_vals) / len(gate_clean_vals)) if gate_clean_vals else float("nan"),
             "train/router_bias": router_bias_val,
             "train/router_beta": beta_s,
@@ -704,7 +809,10 @@ def train_arm(
         vol.commit()
 
         if wb_run:
-            wandb.log({k: v for k, v in log_row.items() if k != "step" and not (isinstance(v, float) and math.isnan(v))}, step=step)
+            wandb.log(
+                {k: v for k, v in log_row.items() if k != "step" and not (isinstance(v, float) and math.isnan(v))},
+                step=step,
+            )
 
         gf_str = f"{log_row['train/gate_flagged']:.3f}" if not math.isnan(log_row["train/gate_flagged"]) else "  n/a"
         gc_str = f"{log_row['train/gate_clean']:.3f}" if not math.isnan(log_row["train/gate_clean"]) else "  n/a"
@@ -721,7 +829,11 @@ def train_arm(
                 "step": step,
                 "split_layer": split_layer,
                 "n_units": n_units,
-                "state_dict": {k: v.cpu() for k, v in model.state_dict().items() if any(t in k for t in ("retain.", "forget.", "router."))},
+                "state_dict": {
+                    k: v.cpu()
+                    for k, v in model.state_dict().items()
+                    if any(t in k for t in ("retain.", "forget.", "router."))
+                },
             }
             mid_path = run_dir / f"ckpt_step_{step}.pt"
             torch.save(mid_ckpt, mid_path)
@@ -734,7 +846,9 @@ def train_arm(
         "step": steps,
         "split_layer": split_layer,
         "n_units": n_units,
-        "state_dict": {k: v.cpu() for k, v in model.state_dict().items() if any(t in k for t in ("retain.", "forget.", "router."))},
+        "state_dict": {
+            k: v.cpu() for k, v in model.state_dict().items() if any(t in k for t in ("retain.", "forget.", "router."))
+        },
     }
     ckpt_path = run_dir / f"ckpt_step_{steps}.pt"
     torch.save(ckpt, ckpt_path)

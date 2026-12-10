@@ -1,3 +1,4 @@
+# ruff: noqa: T201, PLC0415
 """Populate modal.Volume('halo-gated-graft-vol') with unmodified EffiBench/effibench-x (500 train / 123 eval / 15 mini_val).
 
 Run:
@@ -9,6 +10,7 @@ from __future__ import annotations
 import json
 import random
 from pathlib import Path
+
 import modal
 
 app = modal.App("halo-gated-graft-prep")

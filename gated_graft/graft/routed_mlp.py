@@ -1,3 +1,4 @@
+# ruff: noqa: T201
 """Gated GRAFT for openai/gpt-oss-20b (MoE) in Halo 1.3.0.
 
 Wraps GptOssDecoderLayer.mlp on late layers [split_layer:] with parallel retain/forget
@@ -93,7 +94,11 @@ def attach_gated_graft(
         "last_h_entry": None,
     }
 
-    router = CausalAttnRouter(d_model, d_r=128, n_heads=4, init_bias=init_bias).to(device=device, dtype=dtype) if use_router else None
+    router = (
+        CausalAttnRouter(d_model, d_r=128, n_heads=4, init_bias=init_bias).to(device=device, dtype=dtype)
+        if use_router
+        else None
+    )
 
     class RoutedGptOssMLP(nn.Module):
         def __init__(self, base_mlp: nn.Module, is_split_entry: bool):
@@ -206,7 +211,7 @@ class SplitMomentAdamW(torch.optim.Optimizer):
     """
 
     def __init__(self, params, lr: float = 1e-4, betas=(0.9, 0.999), eps: float = 1e-8, weight_decay: float = 0.01):
-        defaults = dict(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay)
+        defaults = {"lr": lr, "betas": betas, "eps": eps, "weight_decay": weight_decay}
         super().__init__(params, defaults)
 
     @torch.no_grad()

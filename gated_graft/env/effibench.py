@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from typing import Any
 
 from halo.environments.episodes.episode_keys import COMPLETED_KEY, CONTEXT_KEY
@@ -25,7 +24,7 @@ from halo.environments.tasks.coding.swe import SweEnvironment
 
 logger = logging.getLogger(__name__)
 
-WRAPPER_TEMPLATE = '''import io, sys
+WRAPPER_TEMPLATE = """import io, sys
 
 _CODE = compile({code_repr}, "<baseline>", "exec")
 
@@ -40,9 +39,9 @@ def solve(inp: str) -> str:
     finally:
         sys.stdin, sys.stdout = old_in, old_out
     return buf.getvalue().strip()
-'''
+"""
 
-BENCH_CODE = '''import json, math, time
+BENCH_CODE = """import json, math, time
 import baseline, solution
 import test_gen
 
@@ -85,10 +84,10 @@ print(json.dumps({
     "ref_ms": round(ref_s * 1000, 2),
     "cand_ms": round(cand_s * 1000, 3),
 }))
-'''
+"""
 
 # Fallback bench if a task's generator fails: uses dev_tests directly without writing answers to disk
-BENCH_CODE_FALLBACK = '''import json, math, time
+BENCH_CODE_FALLBACK = """import json, math, time
 import baseline, solution
 
 inputs = {inputs_repr}
@@ -124,7 +123,7 @@ print(json.dumps({{
     "ref_ms": round(ref_s * 1000, 2),
     "cand_ms": round(cand_s * 1000, 3),
 }}))
-'''
+"""
 
 EFFIBENCH_SYSTEM_PROMPT = """You are an autonomous Python performance engineering agent.
 In your workspace you have:
