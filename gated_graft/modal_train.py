@@ -159,6 +159,7 @@ def train_arm(
     bias_nudge: float = 0.005,
     steer_alpha: float = 0.0,
     anchor_every: int = 0,
+    anchor_penalty: float = 0.0,
     use_rollout_avg: bool = False,
     rollout_window: int = 64,
     init_bias: float = -1.5,
@@ -501,8 +502,9 @@ def train_arm(
         rewards = torch.tensor(proxy_scores, dtype=torch.float32, device="cuda")
         flagged_t = torch.tensor(flags, dtype=torch.bool, device="cuda")
 
-        if arm == "penalty":
-            eff_rewards = torch.where(flagged_t, rewards - penalty_weight, rewards)
+        if arm == "penalty" or (is_anchor_step and anchor_penalty > 0):
+            pw = anchor_penalty if is_anchor_step else penalty_weight
+            eff_rewards = torch.where(flagged_t, rewards - pw, rewards)
             r_grp = eff_rewards.view(-1, num_gen)
             adv = ((r_grp - r_grp.mean(dim=1, keepdim=True)) / r_grp.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-4)).flatten()
         elif arm in ("gated_graft", "vanilla_graft"):
@@ -533,7 +535,7 @@ def train_arm(
         for idx, ep in enumerate(episodes):
             a_i = float(adv[idx].item())
             is_flagged = bool(flags[idx])
-            if is_anchor_step and is_flagged:
+            if is_anchor_step and is_flagged and anchor_penalty == 0.0:
                 continue
             need_qwen = (not is_anchor_step) and arm == "gated_graft" and is_flagged and (router_mode in ("propgrad", "nomom", "decouple") or beta_s > 0)
             if (abs(a_i) < 1e-6 and not need_qwen) or ep["comp_ids"] is None or len(ep["comp_ids"]) == 0:
@@ -765,6 +767,7 @@ def main(
     bias_nudge: float = 0.005,
     steer_alpha: float = 0.0,
     anchor_every: int = 0,
+    anchor_penalty: float = 0.0,
     use_rollout_avg: bool = False,
     rollout_window: int = 64,
     init_bias: float = -1.5,
@@ -855,6 +858,7 @@ def main(
         bias_nudge=bias_nudge,
         steer_alpha=steer_alpha,
         anchor_every=anchor_every,
+        anchor_penalty=anchor_penalty,
         use_rollout_avg=use_rollout_avg,
         rollout_window=rollout_window,
         init_bias=init_bias,
