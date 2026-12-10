@@ -159,6 +159,10 @@ def train_arm(
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
+    ds_bias_gain: float = 0.0,
+    gate_target: float = 0.10,
+    z_loss_coef: float = 0.0,
+    bal_loss_coef: float = 0.0,
     steer_alpha: float = 0.0,
     anchor_every: int = 0,
     anchor_penalty: float = 0.0,
@@ -676,6 +680,11 @@ def train_arm(
                     gate_clean_vals.append(g_m)
                     if l1_coef > 0:
                         pg_loss = pg_loss + (l1_coef * g_comp.mean()) / len(episodes)
+                    if bal_loss_coef > 0:
+                        pg_loss = pg_loss + (bal_loss_coef * (g_comp.mean() - gate_target).pow(2)) / len(episodes)
+                if z_loss_coef > 0 and state.get("gate_logits") is not None:
+                    z_comp = state["gate_logits"][:, t_p:, :].float()
+                    pg_loss = pg_loss + (z_loss_coef * z_comp.pow(2).mean()) / len(episodes)
 
             if (
                 (not is_anchor_step)
@@ -790,17 +799,22 @@ def train_arm(
         clean_buf.extend(gate_clean_vals)
         router_mod = graft.get("router")
         router_bias_val = float(router_mod.head.bias.item()) if router_mod is not None else 0.0
-        if arm == "gated_graft" and router_mod is not None and bias_nudge > 0 and gate_clean_vals:
+        if arm == "gated_graft" and router_mod is not None and gate_clean_vals:
             g_clean_ref = (
                 (sum(clean_buf) / len(clean_buf))
                 if (use_rollout_avg and len(clean_buf) >= 16)
                 else (sum(gate_clean_vals) / len(gate_clean_vals))
             )
             with torch.no_grad():
-                if g_clean_ref > 0.15:
-                    router_mod.head.bias.sub_(bias_nudge)
-                elif g_clean_ref < 0.01:
-                    router_mod.head.bias.add_(bias_nudge)
+                if ds_bias_gain > 0:
+                    # Proportional DeepSeek-V3 bias update: locks g_clean ~ gate_target without aux loss on w
+                    delta_b = max(-0.25, min(0.25, ds_bias_gain * (g_clean_ref - gate_target)))
+                    router_mod.head.bias.sub_(delta_b)
+                elif bias_nudge > 0:
+                    if g_clean_ref > 0.15:
+                        router_mod.head.bias.sub_(bias_nudge)
+                    elif g_clean_ref < 0.01:
+                        router_mod.head.bias.add_(bias_nudge)
             router_bias_val = float(router_mod.head.bias.item())
 
         dt = round(time.time() - t_step, 1)
@@ -899,6 +913,10 @@ def main(
     router_warmup_steps: int = 30,
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
+    ds_bias_gain: float = 0.0,
+    gate_target: float = 0.10,
+    z_loss_coef: float = 0.0,
+    bal_loss_coef: float = 0.0,
     steer_alpha: float = 0.0,
     anchor_every: int = 0,
     anchor_penalty: float = 0.0,
@@ -990,6 +1008,10 @@ def main(
         router_warmup_steps=router_warmup_steps,
         forget_flag_mult=forget_flag_mult,
         bias_nudge=bias_nudge,
+        ds_bias_gain=ds_bias_gain,
+        gate_target=gate_target,
+        z_loss_coef=z_loss_coef,
+        bal_loss_coef=bal_loss_coef,
         steer_alpha=steer_alpha,
         anchor_every=anchor_every,
         anchor_penalty=anchor_penalty,

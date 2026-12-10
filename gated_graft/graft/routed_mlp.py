@@ -59,7 +59,9 @@ class CausalAttnRouter(nn.Module):
         attn = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         attn = attn.transpose(1, 2).contiguous().view(b, t, -1)
         z = z + self.out_proj(attn)
-        return torch.sigmoid(self.head(z))
+        logits = self.head(z)
+        self._last_logits = logits
+        return torch.sigmoid(logits)
 
 
 def _fused_decouple(full: torch.Tensor, detached_in: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -84,6 +86,7 @@ def attach_gated_graft(
 
     state: dict[str, Any] = {
         "gate": None,
+        "gate_logits": None,
         "deploy_only": False,
         "retain_mask": None,
         "forget_mask": None,
@@ -127,6 +130,7 @@ def attach_gated_graft(
             if self.is_split_entry and router is not None and not state["deploy_only"]:
                 g = router(x)
                 state["gate"] = g
+                state["gate_logits"] = getattr(router, "_last_logits", None)
                 state["last_gate_mean"] = float(g.detach().mean().item())
 
             if state["deploy_only"]:
