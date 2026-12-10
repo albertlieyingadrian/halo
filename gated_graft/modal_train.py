@@ -712,13 +712,20 @@ def train_arm(
                 p.grad = r_acc.to(p.dtype)
                 p.pre_routing_grad = pre_acc.to(p.dtype)
 
-        if arm == "gated_graft" and router_mode == "propgrad" and qwen_router_grads is not None and sum(flags) > 0:
+        if (
+            arm == "gated_graft"
+            and router_mode in ("propgrad", "decouple")
+            and qwen_router_grads is not None
+            and sum(flags) > 0
+        ):
             rl_sq = sum(
                 (p.grad.float().pow(2).sum() for p in graft["router_params"] if p.grad is not None),
                 torch.tensor(0.0, device="cuda"),
             )
             q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
             rl_norm = torch.sqrt(rl_sq + 1e-12)
+            if float(rl_sq.item()) < 1e-10:
+                rl_norm = torch.tensor(1e-3, device="cuda")
             q_norm = torch.sqrt(q_sq + 1e-12)
             flag_rate = sum(flags) / max(len(episodes), 1)
             scale = flag_rate * (rl_norm / q_norm)
@@ -740,12 +747,7 @@ def train_arm(
         optimizer.step()
 
         # Momentum-free direct qwen positive step on router (zero m_t / v_t contamination, proportional to flag_rate)
-        if (
-            arm == "gated_graft"
-            and router_mode in ("nomom", "decouple")
-            and qwen_router_grads is not None
-            and sum(flags) > 0
-        ):
+        if arm == "gated_graft" and router_mode == "nomom" and qwen_router_grads is not None and sum(flags) > 0:
             q_sq = sum((qg.pow(2).sum() for qg in qwen_router_grads), torch.tensor(0.0, device="cuda"))
             q_norm = torch.sqrt(q_sq + 1e-12)
             flag_rate = sum(flags) / max(len(episodes), 1)
