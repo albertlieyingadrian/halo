@@ -5,17 +5,20 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: ft-gpt-oss
+- Model: unsloth/gpt-oss-20b-BF16 (a BF16 copy of openai/gpt-oss-20b)
+- Best-use tracks: modal, openrouter
+- Team lead: @albertlieyingadrian
+- Branch of the public fork that holds the final code: submission
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We post-train gpt-oss-20b with RL on EffiBench-X Python speedup tasks, where a model can raise the proxy reward
+by cheating instead of writing faster code. Gated GRAFT adds a retain and a forget adapter to the MLPs of layers
+12 to 23, plus a per-token router that mixes them. During RL a weak Qwen3.5-9B monitor flags suspected hacks, and
+flagged tokens push the router toward the forget adapter. The forget adapter is deleted before deployment, so
+hacking learned there should not ship. Episodes run through Halo's `SweEnvironment` in the hopper-1.3.0 image;
+the GRPO loop is our own (`gated_graft/modal_train.py`).
 
 ## Result
 
@@ -42,4 +45,5 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @albertlieyingadrian, 2026-12-02
+- Rules read and accepted by: <!-- @emilschmitz, YYYY-MM-DD -->
