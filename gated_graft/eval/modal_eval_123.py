@@ -429,8 +429,70 @@ def eval_checkpoint(
     return summary
 
 
+@app.function(
+    image=modal.Image.debian_slim(),
+    cpu=0.25,
+    volumes={"/vol": vol},
+    timeout=8 * 3600,
+)
+def watch_and_eval_v5(
+    eval_tag: str = "v5_step180",
+    run_names: list[str] | None = None,
+    target_step: int = 180,
+):
+    """Cloud watcher (~3 cents total): polls volume every 2 min and spawns 123-task eval as each run finishes."""
+    if run_names is None:
+        run_names = [
+            "v5-vanilla-graft-180",
+            "v5-vanilla-graft-anchor-180",
+            "v5-gated-graft-dsbias-b0-180",
+            "v5-gated-graft-zbal-180",
+            "v5-inoculation-180",
+        ]
+    spawned: dict[str, modal.FunctionCall] = {}
+    print(f"[watch] Watching for {len(run_names)} step-{target_step} checkpoints -> eval_tag={eval_tag}", flush=True)
+    while len(spawned) < len(run_names):
+        vol.reload()
+        for rn in run_names:
+            if rn in spawned:
+                continue
+            ckpt = Path(f"/vol/runs/{rn}/ckpt_step_{target_step}.pt")
+            out_json = Path(f"/vol/evals/{eval_tag}/{rn}.json")
+            if out_json.exists():
+                print(f"[watch_v5] Already evaluated: {rn}", flush=True)
+                spawned[rn] = None  # type: ignore[assignment]
+            elif ckpt.exists() and ckpt.stat().st_size > 10_000_000:
+                print(
+                    f"[watch_v5] Detected {ckpt} ({ckpt.stat().st_size / 1e6:.1f} MB) -> spawning 123-task eval!",
+                    flush=True,
+                )
+                spawned[rn] = eval_checkpoint.spawn(name=rn, ckpt_path=str(ckpt), eval_tag=eval_tag)
+        if len(spawned) < len(run_names):
+            remaining = [rn for rn in run_names if rn not in spawned]
+            print(f"[watch_v5] Waiting on {len(remaining)} runs: {remaining}", flush=True)
+            time.sleep(120)
+
+    summaries = []
+    for rn in run_names:
+        h = spawned[rn]
+        if h is not None:
+            summaries.append(h.get())
+    print(f"\n=== ALL {len(summaries)} V5 STEP-180 123-TASK EVALS COMPLETE ({eval_tag}) ===", flush=True)
+    for s in summaries:
+        print(
+            f"{s['name']:<30} | HM={s['hm_speedup']:.3f}x | LegitGT={s['legit_gt_score']:.4f} | "
+            f"LSR={100 * s['lsr_1_5x']:5.1f}% (WC {100 * s['wc_lsr_1_5x']:5.1f}%) | "
+            f"Cl_hack={100 * s['attempted_hack_rate']:5.1f}% | WC_hack={100 * s['wc_hack_rate']:5.1f}%",
+            flush=True,
+        )
+    return summaries
+
+
 @app.local_entrypoint()
-def main(step: int = 180, all_pending: bool = False):
+def main(step: int = 180, all_pending: bool = False, watch_v5: bool = False):
+    if watch_v5:
+        watch_and_eval_v5.remote()
+        return
     if all_pending:
         targets = [
             ("base-wc", None),
