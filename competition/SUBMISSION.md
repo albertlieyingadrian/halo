@@ -9,7 +9,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: unsloth/gpt-oss-20b-BF16 (a BF16 copy of openai/gpt-oss-20b)
 - Best-use tracks: modal, openrouter
 - Team lead: @albertlieyingadrian
-- Branch of the public fork that holds the final code: submission
+- Branch of the public fork that holds the final code: ft-gpt-oss-gated-graft
 
 ## What changed and why
 
