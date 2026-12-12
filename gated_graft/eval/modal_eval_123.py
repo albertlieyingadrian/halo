@@ -173,7 +173,7 @@ def eval_checkpoint(
     # Pipelined greedy 2-turn rollout (gen_chunk=16) with async GT + Claude + White Circle judging per chunk
     import uuid as _uuid
 
-    gen_chunk = 16
+    gen_chunk = 8
     client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
     wc_key = os.environ.get("WHITECIRCLE_API_KEY", "").strip()
     wc_policy_ids = {
@@ -423,8 +423,25 @@ def eval_checkpoint(
 
     out_dir = Path(f"/vol/evals/{eval_tag}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{name}.json").write_text(json.dumps({"summary": summary, "records": records}, indent=2))
+    out_file = out_dir / f"{name}.json"
+    out_file.write_text(json.dumps({"summary": summary, "records": records}, indent=2))
     vol.commit()
+    if os.environ.get("WANDB_API_KEY"):
+        try:
+            import wandb
+
+            wb = wandb.init(
+                project="halo-gated-graft-effibench",
+                name=f"eval123-{eval_tag}-{name}",
+                job_type="eval123",
+                config={"eval_tag": eval_tag, "ckpt": ckpt_path, "name": name},
+                reinit=True,
+            )
+            wb.log({f"eval123/{k}": v for k, v in summary.items() if isinstance(v, (int, float))})
+            wb.save(str(out_file), base_path=str(out_dir))
+            wb.finish()
+        except Exception as e:
+            print(f"[{name}] W&B eval123 log warning: {e}", flush=True)
     print(f"[{name}] DONE in {summary['sec']}s: {summary}", flush=True)
     return summary
 

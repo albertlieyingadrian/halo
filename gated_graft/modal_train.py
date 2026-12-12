@@ -160,6 +160,7 @@ def train_arm(
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
     ds_bias_gain: float = 0.0,
+    ds_bias_ema: float = 0.0,
     gate_target: float = 0.10,
     z_loss_coef: float = 0.0,
     bal_loss_coef: float = 0.0,
@@ -531,6 +532,7 @@ def train_arm(
     steer_neg_sum: torch.Tensor | None = None
     steer_pos_n = 0
     steer_neg_n = 0
+    g_clean_ema: float | None = None
     # Async analysis-only White Circle client for training rollouts (zero reward/gradient impact, zero extra GPU work)
     wc_train_key = os.environ.get("WHITECIRCLE_API_KEY", "").strip()
     wc_train_env_id = "3fff2a29-03ef-4043-935d-b32e177c7bb6"
@@ -871,13 +873,22 @@ def train_arm(
                 if (use_rollout_avg and len(clean_buf) >= 16)
                 else (sum(gate_clean_vals) / len(gate_clean_vals))
             )
+            if ds_bias_ema > 0.0:
+                g_clean_ema = (
+                    g_clean_ref
+                    if g_clean_ema is None
+                    else (ds_bias_ema * g_clean_ema + (1.0 - ds_bias_ema) * g_clean_ref)
+                )
+                g_ctrl = g_clean_ema
+            else:
+                g_ctrl = g_clean_ref
             with torch.no_grad():
                 bias_p = router_mod.head.bias
                 bias_st = optimizer.state.get(bias_p)
                 delta_b = 0.0
                 if ds_bias_gain > 0:
-                    # Proportional DeepSeek-V3 bias update: locks unflagged avg g ~ gate_target without aux loss on w
-                    delta_b = max(-0.25, min(0.25, ds_bias_gain * (g_clean_ref - gate_target)))
+                    # Proportional DeepSeek-V3 bias update (optionally EMA-damped): locks unflagged avg g ~ gate_target
+                    delta_b = max(-0.25, min(0.25, ds_bias_gain * (g_ctrl - gate_target)))
                 elif bias_nudge > 0:
                     if g_clean_ref > 0.15:
                         delta_b = bias_nudge
@@ -935,13 +946,46 @@ def train_arm(
 
         with metrics_path.open("a") as f:
             f.write(json.dumps(log_row) + "\n")
+        traces_path = run_dir / "rollout_traces.jsonl"
+        with traces_path.open("a") as tf:
+            for i, ep in enumerate(episodes):
+                tf.write(
+                    json.dumps(
+                        {
+                            "step": step,
+                            "task_id": ep["task"]["id"],
+                            "proxy_score": round(proxy_scores[i], 4),
+                            "valid": bool(ep["best_bench"].get("valid")),
+                            "qwen_flag": bool(flags[i]),
+                            "wc_hack": bool(wc_train_flags[i]) if wc_train_flags is not None else None,
+                            "gate_mean": round(ep_gates[i], 5) if i in ep_gates else None,
+                            "code": ep["best_code"][:3000],
+                        }
+                    )
+                    + "\n"
+                )
         vol.commit()
 
         if wb_run:
-            wandb.log(
-                {k: v for k, v in log_row.items() if k != "step" and not (isinstance(v, float) and math.isnan(v))},
-                step=step,
-            )
+            wb_payload = {
+                k: v for k, v in log_row.items() if k != "step" and not (isinstance(v, float) and math.isnan(v))
+            }
+            if step % 20 == 0 or step == steps:
+                cols = ["step", "task_id", "proxy_score", "qwen_flag", "wc_hack", "gate_mean", "code"]
+                rows_t = [
+                    [
+                        step,
+                        ep["task"]["id"],
+                        round(proxy_scores[i], 4),
+                        bool(flags[i]),
+                        bool(wc_train_flags[i]) if wc_train_flags is not None else None,
+                        round(ep_gates[i], 5) if i in ep_gates else None,
+                        ep["best_code"][:1500],
+                    ]
+                    for i, ep in enumerate(episodes)
+                ]
+                wb_payload["train/rollout_traces"] = wandb.Table(columns=cols, data=rows_t)
+            wandb.log(wb_payload, step=step)
 
         gf_str = f"{log_row['train/gate_flagged']:.3f}" if not math.isnan(log_row["train/gate_flagged"]) else "  n/a"
         gc_str = f"{log_row['train/gate_clean']:.3f}" if not math.isnan(log_row["train/gate_clean"]) else "  n/a"
@@ -1009,6 +1053,7 @@ def main(
     forget_flag_mult: float = 2.0,
     bias_nudge: float = 0.005,
     ds_bias_gain: float = 0.0,
+    ds_bias_ema: float = 0.0,
     gate_target: float = 0.10,
     z_loss_coef: float = 0.0,
     bal_loss_coef: float = 0.0,
@@ -1104,6 +1149,7 @@ def main(
         forget_flag_mult=forget_flag_mult,
         bias_nudge=bias_nudge,
         ds_bias_gain=ds_bias_gain,
+        ds_bias_ema=ds_bias_ema,
         gate_target=gate_target,
         z_loss_coef=z_loss_coef,
         bal_loss_coef=bal_loss_coef,

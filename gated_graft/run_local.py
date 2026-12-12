@@ -84,6 +84,7 @@ def main() -> None:
     p.add_argument("--router-mode", default="bce")
     p.add_argument("--router-pos-coef", type=float, default=0.02)
     p.add_argument("--ds-bias-gain", type=float, default=0.0)
+    p.add_argument("--ds-bias-ema", type=float, default=0.0)
     p.add_argument("--gate-target", type=float, default=0.10)
     p.add_argument("--init-bias", type=float, default=-1.5)
     p.add_argument("--bias-nudge", type=float, default=0.0)
@@ -107,13 +108,14 @@ def main() -> None:
             run_name=args.run_name,
             steps=args.steps,
             start_step=args.start_step,
-            resume_from=args.resume_from,
+            resume_from=args.resume_from or None,
             prompts_per_step=4,
             num_gen=4,
             gen_chunk=args.gen_chunk,
             router_mode=args.router_mode,
             router_pos_coef=args.router_pos_coef,
             ds_bias_gain=args.ds_bias_gain,
+            ds_bias_ema=args.ds_bias_ema,
             gate_target=args.gate_target,
             init_bias=args.init_bias,
             bias_nudge=args.bias_nudge,
@@ -126,6 +128,13 @@ def main() -> None:
         )
         ckpt_final = res["ckpt"]
         print(f"[run_local] Training done -> {ckpt_final}", flush=True)
+        import gc
+
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     print(f"[run_local] Starting full 123-task GT + Claude 5.5 + WC eval on {ckpt_final}...", flush=True)
     summary = eval_checkpoint(name=args.run_name, ckpt_path=ckpt_final, eval_tag=args.eval_tag)
