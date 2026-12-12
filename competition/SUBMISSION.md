@@ -32,17 +32,19 @@ Evaluated on 123 held-out EffiBench-X Python tasks (`3` eval seeds `1, 2, 3`, `t
 - **Penalty (weak monitor, Step 180):** `22.5% ± 1.7%` LSR (`1.180x` HM, `18.2%` WC hack)
 - **Vanilla GRAFT + Anchor (Step 180):** `19.5% ± 1.6%` LSR (`1.142x` HM, `16.3%` WC hack)
 
-Mechanistic proof: trained solely on Qwen3.5-9B noisy labels, the router achieves **`AUROC = 0.804` (`p = 1.1e-7`)** on hacks completely missed by Qwen (`59.3%` of Qwen-missed hacks land in the top 20% highest-gated unflagged rollouts).
+At step 180 the gaps between Gated GRAFT, the ema ablation and inoculation prompting are within seed noise (with the Qwen3 judge all three score `22.2%`), and the step-180 penalty and plain RL arms ran on earlier code. With longer training the penalty overtook Gated GRAFT: in earlier 300-step runs (one greedy evaluation each, Gated GRAFT with earlier router settings) it reached `34.1%` vs `26.8%` LSR at step 240 and `27.6%` vs `24.4%` at step 300.
+
+Router signal: trained only on Qwen3.5-9B's noisy flags, the router separates hacks Qwen missed from clean rollouts with **`AUROC = 0.804` (`p = 1.1e-7`)** (`59.3%` of Qwen-missed hacks land in the top 20% highest-gated unflagged rollouts).
 
 ## How to reproduce
 
 ```bash
-python3 -u gated_graft/run_local.py --eval-only --arm gated_graft --run-name dsbias-b0-180-s1 \
-  --resume-from ckpt_step_180.pt --eval-tag step180_3seed --eval-seed 1 --eval-temperature 0.7 \
-  --judge-provider nebius --judge-model Qwen/Qwen3-30B-A3B-Instruct-2507
+export NEBIUS_API_KEY=...        # Qwen3 hack judge
+export WHITECIRCLE_API_KEY=...   # White Circle audit
+bash gated_graft/reproduce_eval.sh 1   # seed 1; run 2 and 3 for the other seeds
 ```
 
-1× H100, ~20 minutes per 123-task seed (checkpoint at `https://huggingface.co/gated-graft/gated-graft-gpt-oss-20b`).
+The script downloads the held-out tasks and `ckpt_step_180.pt` from Hugging Face ([model](https://huggingface.co/gated-graft/gated-graft-gpt-oss-20b)), then scores the checkpoint with the forget adapter and router removed. 1× H100, about 20 minutes per seed.
 
 ## What it builds on
 

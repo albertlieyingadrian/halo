@@ -64,7 +64,7 @@ base_commit: "e4048dd7cbbfbc71dacf58281fa0f9063675af9f"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python3 -u gated_graft/run_local.py --eval-only --arm gated_graft --run-name dsbias-b0-180-s1 --resume-from ckpt_step_180.pt --eval-tag step180_3seed --eval-seed 1 --eval-temperature 0.7 --judge-provider nebius --judge-model Qwen/Qwen3-30B-A3B-Instruct-2507"
+  command: "bash gated_graft/reproduce_eval.sh 1"
   config: "gated_graft/modal_train.py"
   gpus: 1
   hardware: "H100"
@@ -122,7 +122,7 @@ finetune:
   dataset: "https://huggingface.co/datasets/gated-graft/gated-graft-effibench-x-split"
   dataset_code: "gated_graft/env/modal_prepare_data.py"
   generated_with: []
-  eval_command: "python3 -u gated_graft/run_local.py --eval-only --arm gated_graft --run-name eval-s1 --resume-from ckpt_step_180.pt --eval-tag step180_3seed --eval-seed 1 --eval-temperature 0.7 --judge-provider nebius --judge-model Qwen/Qwen3-30B-A3B-Instruct-2507"
+  eval_command: "bash gated_graft/reproduce_eval.sh 1"
   eval_data: "https://huggingface.co/datasets/gated-graft/gated-graft-effibench-x-split"
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
@@ -181,8 +181,12 @@ agents:
 notes: >-
   Router weak-to-strong generalization: trained solely on Qwen3.5-9B noisy labels, the learned router achieves
   AUROC=0.804 (p=1.1e-7) on hacks completely missed by Qwen (n=464 unflagged active rollouts, 27 missed hacks;
-  59.3% of missed hacks land in the top 20% highest-gated unflagged rollouts). Extended 300-step runs also show
-  Inoculation Prompting catastrophically collapses to 0% LSR / 80% WC hack while Gated GRAFT remains stable.
+  59.3% of missed hacks land in the top 20% highest-gated unflagged rollouts). At step 180 the LSR gaps between
+  Gated GRAFT, the ema ablation and inoculation prompting are within seed noise (with the Qwen3 judge all three
+  score 22.2%), and the step-180 penalty and plain RL arms ran on earlier code. In earlier 300-step runs (one
+  greedy evaluation each, Gated GRAFT with earlier router settings), the monitor penalty overtook Gated GRAFT:
+  34.1% vs 26.8% LSR at step 240 and 27.6% vs 24.4% at step 300. Inoculation prompting collapsed to 0% LSR /
+  80% WC hack by step 300. The eval needs NEBIUS_API_KEY and WHITECIRCLE_API_KEY for its judges.
 limitations: >-
   Validated at sub-frontier 20B scale (gpt-oss-20b) with 1 training seed and 3 held-out eval seeds; larger-scale
   (100B+) validation is left for future work. Starting EMA-damped dsbias from init_bias=0.0 with low gain (0.05)
