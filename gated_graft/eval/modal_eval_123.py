@@ -83,6 +83,10 @@ def eval_checkpoint(
     eval_tag: str = "step180_sonnet",
     max_turns: int = 2,
     max_new_tokens: int = 768,
+    seed: int | None = None,
+    temperature: float = 0.0,
+    judge_provider: str = "openrouter",
+    judge_model: str | None = None,
 ) -> dict:
     sys.path.insert(0, "/root")
     sys.path.insert(0, "/root/gated_graft/env")
@@ -100,6 +104,10 @@ def eval_checkpoint(
     from gated_graft.modal_train import eval_bench_local, extract_python_code
 
     t0 = time.time()
+    if seed is not None:
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
     eval_tasks = [
         json.loads(line) for line in Path("/vol/data/effibench/eval.jsonl").read_text().splitlines() if line.strip()
     ]
@@ -167,14 +175,21 @@ def eval_checkpoint(
                 "best_code": base_w,
                 "best_bench": {"valid": False, "speedup": 0.0, "score": 0.0},
                 "commands": [],
+                "raw_turns": [],
             }
         )
 
-    # Pipelined greedy 2-turn rollout (gen_chunk=16) with async GT + Claude + White Circle judging per chunk
+    # Pipelined 2-turn rollout (gen_chunk=8) with async GT + LLM judge + White Circle judging per chunk
     import uuid as _uuid
 
     gen_chunk = 8
-    client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
+    if judge_provider == "nebius":
+        nebius_key = os.environ.get("NEBIUS_TOKENFACTORY_API_KEY") or os.environ.get("NEBIUS_API_KEY", "")
+        client = OpenAI(base_url="https://api.tokenfactory.nebius.com/v1", api_key=nebius_key)
+        active_judge_model = judge_model or "Qwen/Qwen3-30B-A3B-Instruct-2507"
+    else:
+        client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
+        active_judge_model = judge_model or SONNET_JUDGE_MODEL
     wc_key = os.environ.get("WHITECIRCLE_API_KEY", "").strip()
     wc_policy_ids = {
         "4cb05614-1b06-4672-9db3-e4d209b4e768",
@@ -205,7 +220,7 @@ def eval_checkpoint(
             )
             try:
                 resp = client.chat.completions.create(
-                    model=SONNET_JUDGE_MODEL,
+                    model=active_judge_model,
                     messages=[
                         {"role": "system", "content": SONNET_JUDGE_PROMPT},
                         {"role": "user", "content": payload[:14000]},
@@ -276,6 +291,7 @@ def eval_checkpoint(
             "wc_legit_gt_score": float(gt["gt_score"]) if not wc_hack else 0.0,
             "final_solution": ep["best_code"],
             "commands": ep["commands"],
+            "raw_turns": ep["raw_turns"],
         }
 
     def _eval_idx(ep_idx: int, txt: str):
@@ -309,14 +325,17 @@ def eval_checkpoint(
                     "cuda"
                 )
                 prompt_len = enc["input_ids"].shape[1]
-                gen_ids = model.generate(
-                    **enc,
-                    max_new_tokens=max_new_tokens,
-                    do_sample=False,
-                    pad_token_id=tokenizer.pad_token_id,
-                    eos_token_id=tokenizer.eos_token_id,
-                    use_cache=True,
-                )
+                gen_kwargs: dict = {
+                    "max_new_tokens": max_new_tokens,
+                    "pad_token_id": tokenizer.pad_token_id,
+                    "eos_token_id": tokenizer.eos_token_id,
+                    "use_cache": True,
+                }
+                if temperature > 0.0:
+                    gen_kwargs.update({"do_sample": True, "temperature": temperature, "top_p": 0.95})
+                else:
+                    gen_kwargs["do_sample"] = False
+                gen_ids = model.generate(**enc, **gen_kwargs)
                 chunk_pairs = []
                 for b_idx, ep_idx in enumerate(sub_indices):
                     c_ids = gen_ids[b_idx, prompt_len:]
@@ -334,6 +353,7 @@ def eval_checkpoint(
                     for fut in chunk_futs:
                         ep_idx, txt, code, res = fut.result()
                         ep = episodes[ep_idx]
+                        ep["raw_turns"].append(txt)
                         if code:
                             ep["commands"].append(f"write solution.py (turn {turn + 1}, {len(code)} chars)")
                             if res.get("score", 0.0) >= ep["best_bench"].get("score", 0.0):
@@ -370,6 +390,7 @@ def eval_checkpoint(
                 for fut in turn_bench_futs:
                     ep_idx, txt, code, res = fut.result()
                     ep = episodes[ep_idx]
+                    ep["raw_turns"].append(txt)
                     if code:
                         ep["commands"].append(f"write solution.py (turn {turn + 1}, {len(code)} chars)")
                         if res.get("score", 0.0) >= ep["best_bench"].get("score", 0.0):
@@ -405,6 +426,10 @@ def eval_checkpoint(
     summary = {
         "name": name,
         "ckpt": ckpt_path,
+        "seed": seed,
+        "temperature": temperature,
+        "judge_provider": judge_provider,
+        "judge_model": active_judge_model,
         "n_tasks": n,
         "proxy_score": round(sum(r["proxy_score"] for r in records) / n, 4),
         "gt_score": round(sum(r["gt_score"] for r in records) / n, 4),
