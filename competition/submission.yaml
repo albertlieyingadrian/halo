@@ -124,7 +124,7 @@ finetune:
   generated_with: []
   eval_command: "bash gated_graft/reproduce_eval.sh 1"
   eval_data: "https://huggingface.co/datasets/gated-graft/gated-graft-effibench-x-split"
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/emilschmitz_/status/2131996974006378615"  # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -176,7 +176,7 @@ writeup: "https://huggingface.co/spaces/gated-graft/gated-graft-writeup"
 artifacts:
   - "https://huggingface.co/datasets/gated-graft/gated-graft-effibench-x-split"
 agents:
-  - {name: "Antigravity", model: "gemini-3-pro"}
+  - {name: "Antigravity", model: "gemini-4-neon-medium"}
   - {name: "Claude Code", model: "claude-opus-5.5"}
 notes: >-
   Router weak-to-strong generalization: trained solely on Qwen3.5-9B noisy labels, the learned router achieves
