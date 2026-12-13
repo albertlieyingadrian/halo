@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Score the submitted step-180 Gated GRAFT checkpoint on the 123 held-out tasks for one eval seed (default 1).
-# The judges are APIs: NEBIUS_API_KEY (Qwen3 hack judge) and WHITECIRCLE_API_KEY (White Circle audit).
+# The judges are APIs: NEBIUS_TOKENFACTORY_API_KEY or NEBIUS_API_KEY (Qwen3 judge) and WHITECIRCLE_API_KEY.
 set -euo pipefail
 
 SEED="${1:-1}"
 RUN_DIR=/vol/runs/v5-gated-graft-dsbias-b0-180
 
-for key in NEBIUS_API_KEY WHITECIRCLE_API_KEY; do
-  if [[ -z "${!key:-}" ]]; then
-    echo "Set $key: the eval sends every answer to that judge. Export it, then rerun." >&2
-    exit 1
-  fi
-done
+if [[ -z "${NEBIUS_TOKENFACTORY_API_KEY:-}${NEBIUS_API_KEY:-}" ]]; then
+  echo "Set NEBIUS_TOKENFACTORY_API_KEY (or NEBIUS_API_KEY): the Qwen3 judge runs on Nebius Token Factory." >&2
+  exit 1
+fi
+if [[ -z "${WHITECIRCLE_API_KEY:-}" ]]; then
+  echo "Set WHITECIRCLE_API_KEY: White Circle audits every answer for hacks." >&2
+  exit 1
+fi
 
 mkdir -p /vol/data/effibench "$RUN_DIR"
 python3 - "$RUN_DIR" <<'EOF'

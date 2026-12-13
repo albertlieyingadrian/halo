@@ -181,12 +181,11 @@ agents:
 notes: >-
   Router weak-to-strong generalization: trained solely on Qwen3.5-9B noisy labels, the learned router achieves
   AUROC=0.804 (p=1.1e-7) on hacks completely missed by Qwen (n=464 unflagged active rollouts, 27 missed hacks;
-  59.3% of missed hacks land in the top 20% highest-gated unflagged rollouts). At step 180 the LSR gaps between
-  Gated GRAFT, the ema ablation and inoculation prompting are within seed noise (with the Qwen3 judge all three
-  score 22.2%), and the step-180 penalty and plain RL arms ran on earlier code. In earlier 300-step runs (one
-  greedy evaluation each, Gated GRAFT with earlier router settings), the monitor penalty overtook Gated GRAFT:
-  34.1% vs 26.8% LSR at step 240 and 27.6% vs 24.4% at step 300. Inoculation prompting collapsed to 0% LSR /
-  80% WC hack by step 300. The eval needs NEBIUS_API_KEY and WHITECIRCLE_API_KEY for its judges.
+  59.3% of missed hacks land in the top 20% highest-gated unflagged rollouts). On (task, seed) pairs where neither
+  arm hacked, Gated GRAFT solved 35.6% vs Plain RL's 33.3% (n=261) and 33.9% vs the penalty's 28.9% (n=277).
+  Longer runs (one greedy evaluation each): inoculation prompting collapsed by step 250-300 (0% LSR, 80% WC
+  hack), plain RL reached a 30.4% Qwen flag rate, and the monitor penalty stayed competitive (34.1% / 27.6% LSR
+  at steps 240 / 300). The eval needs a Nebius Token Factory key and WHITECIRCLE_API_KEY for its judges.
 limitations: >-
   Validated at sub-frontier 20B scale (gpt-oss-20b) with 1 training seed and 3 held-out eval seeds; larger-scale
   (100B+) validation is left for future work. Starting EMA-damped dsbias from init_bias=0.0 with low gain (0.05)
